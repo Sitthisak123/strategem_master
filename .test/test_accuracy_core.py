@@ -46,6 +46,24 @@ class AccuracyCoreTests(unittest.TestCase):
             self.assertEqual([sample["image"] for sample in samples], ["screen.png"])
             self.assertFalse(is_sample_confirmed(samples[0]))
 
+    def test_recursive_discovery_preserves_relative_image_paths_and_labels(self):
+        with TemporaryDirectory() as temp_dir:
+            tmp_path = Path(temp_dir)
+            nested = tmp_path / "nested"
+            nested.mkdir()
+            (nested / "screen.png").write_bytes(b"placeholder")
+            manifest_path = tmp_path / "samples.json"
+            manifest_path.write_text(
+                json.dumps({"samples": [{"image": "screen.png", "expected_codes": ["12"]}]}),
+                encoding="utf-8",
+            )
+
+            _manifest, samples = discover_samples(tmp_path, manifest_path, recursive=True)
+
+            self.assertEqual(samples[0]["image"], "nested/screen.png")
+            self.assertEqual(samples[0]["expected_codes"], ["12"])
+            self.assertTrue(is_sample_confirmed(samples[0]))
+
     def test_saving_labels_marks_ground_truth_confirmed(self):
         with TemporaryDirectory() as temp_dir:
             tmp_path = Path(temp_dir)
@@ -62,6 +80,18 @@ class AccuracyCoreTests(unittest.TestCase):
             self.assertTrue(is_sample_confirmed(saved))
             self.assertEqual(saved["expected_codes"], ["12", "34"])
             self.assertTrue(saved["apply_skip_first_to_expected"])
+
+    def test_saving_nested_sample_keeps_its_relative_path(self):
+        with TemporaryDirectory() as temp_dir:
+            tmp_path = Path(temp_dir)
+            nested = tmp_path / "nested"
+            nested.mkdir()
+            image_path = nested / "screen.png"
+            manifest_path = tmp_path / "samples.json"
+
+            saved = save_confirmed_expected_codes(manifest_path, image_path, ["12"])
+
+            self.assertEqual(saved["image"], "nested/screen.png")
 
     def test_expected_codes_follow_current_runtime_skip_filter_and_result_limit(self):
         assets = SimpleNamespace(
@@ -102,7 +132,7 @@ class AccuracyCoreTests(unittest.TestCase):
 
     def test_current_flow_uses_main_runtime_detector_settings(self):
         assets = SimpleNamespace(templates={"sample": object()})
-        with patch("src.utils.current_detection.detect_strategems_hybrid", return_value=([], [])) as detector:
+        with patch("src.utils.current_detection.detect_strategems_hog", return_value=([], [])) as detector:
             detect_current_flow(
                 object(),
                 assets,
@@ -113,12 +143,24 @@ class AccuracyCoreTests(unittest.TestCase):
 
         kwargs = detector.call_args.kwargs
         self.assertEqual(kwargs["match_threshold"], CURRENT_DETECTION_CONFIG.match_threshold)
-        self.assertEqual(kwargs["hybrid_margin"], CURRENT_DETECTION_CONFIG.hybrid_margin)
-        self.assertEqual(kwargs["phash_candidates"], CURRENT_DETECTION_CONFIG.phash_candidates)
         self.assertEqual(kwargs["skip_first"], CURRENT_DETECTION_CONFIG.skip_first)
         self.assertEqual(kwargs["max_results"], CURRENT_DETECTION_CONFIG.max_results)
         self.assertFalse(kwargs["include_defaults"])
         self.assertTrue(kwargs["return_diagnostics"])
+
+    def test_global_hog_assignment_never_reuses_a_code_or_slot(self):
+        from src.utils.strategem_detection import _global_hog_assignment
+
+        assignments = _global_hog_assignment(
+            [
+                [{"code": "a", "score": 0.91}, {"code": "b", "score": 0.90}],
+                [{"code": "a", "score": 0.89}, {"code": "b", "score": 0.72}],
+            ],
+            match_threshold=0.70,
+        )
+
+        self.assertEqual(assignments[0]["code"], "a")
+        self.assertEqual(assignments[1]["code"], "b")
 
 
 if __name__ == "__main__":

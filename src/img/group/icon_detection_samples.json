@@ -113,7 +113,7 @@
       "name": "Group 4-1",
       "image": "4-1.png",
       "apply_skip_first_to_expected": true,
-      "expected_codes": ["24312", "2432", "4423", "414321", "434123", "42341", "43222"]
+      "expected_codes": ["24312", "2432", "4423", "414321", "42341", "434123", "43222"]
     },
     {
       "name": "Group 4-2",

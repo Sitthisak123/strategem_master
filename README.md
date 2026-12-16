@@ -12,7 +12,7 @@ pipeline to extract and name icon templates from source screenshots.
 - Transparent PyQt5 overlay for detected stratagem slots.
 - Dynamic HUD crop that adapts better to different screen sizes.
 - Icon detection with OpenCV, Canny/Sobel edge features, CLAHE, auto Canny, and
-  optional pHash shortlist in the accuracy test tool.
+  HOG-based global matching in the current main flow.
 - OCR-only asset extraction pipeline for generating `img/<code>.png` templates.
 - No OCR manifest, override, or alias mapping in the extraction flow.
 - Hotkeys for rescanning, slot activation, default stratagems, and debug boxes.
@@ -181,7 +181,9 @@ Verbose output:
 .\.venv\Scripts\python.exe .test\accuracy_test.py --verbose
 ```
 
-Test the labeled screenshots in `src/img/group/`:
+Test all screenshots recursively under `src/img/group/`. Only samples with
+confirmed ground truth in `icon_detection_samples.json` count toward metrics;
+unlabeled images are listed as skipped:
 
 ```powershell
 .\.venv\Scripts\python.exe .test\accuracy_test.py --group-samples
@@ -219,7 +221,8 @@ The GUI opens in dark mode with `Icons section` selected by default. OCR scans
 show a loading indicator, and the accuracy test reports progress while it runs.
 
 The accuracy test uses only the current `main.py` detector flow and its runtime
-configuration; it does not compare detector variants or sweep parameters.
+configuration; it does not compare detector variants or sweep parameters. The
+current matcher uses HOG descriptors and one-to-one global slot assignment.
 Results include Micro F1, exact-sample rate, per-sample diagnostics, and false
 positives/negatives by code. Reports and annotated screenshots are saved under
 `output/accuracy_reports/`; the tool does not use or clear `output/debug/`.

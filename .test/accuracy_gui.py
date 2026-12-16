@@ -234,9 +234,8 @@ class AccuracyWindow(QMainWindow):
 
         config = CURRENT_DETECTION_CONFIG
         self.runtime_config_label = QLabel(
-            "Current main flow: Hybrid | "
-            f"threshold {config.match_threshold:g} | margin {config.hybrid_margin:g} | "
-            f"pHash {config.phash_candidates} | skip first {config.skip_first} | "
+            "Current main flow: HOG + global assignment | "
+            f"threshold {config.match_threshold:g} | skip first {config.skip_first} | "
             f"max results {config.max_results} | defaults excluded"
         )
         self.runtime_config_label.setWordWrap(True)
@@ -302,7 +301,11 @@ class AccuracyWindow(QMainWindow):
     def _load_folder(self, folder):
         self.current_folder = Path(folder).resolve()
         self.manifest_path = self._manifest_for(self.current_folder)
-        self.manifest_data, self.samples = discover_samples(self.current_folder, self.manifest_path)
+        self.manifest_data, self.samples = discover_samples(
+            self.current_folder,
+            self.manifest_path,
+            recursive=self.current_folder == GROUP_SAMPLE_DIR.resolve(),
+        )
         self.sample_table.setRowCount(0)
         for sample in self.samples:
             row = self.sample_table.rowCount()
@@ -622,7 +625,11 @@ class AccuracyWindow(QMainWindow):
         sample.update(saved)
         row = self.sample_table.selectionModel().selectedRows()[0].row()
         self.sample_table.item(row, 1).setText("Confirmed")
-        self.manifest_data, self.samples = discover_samples(self.current_folder, self.manifest_path)
+        self.manifest_data, self.samples = discover_samples(
+            self.current_folder,
+            self.manifest_path,
+            recursive=self.current_folder == GROUP_SAMPLE_DIR.resolve(),
+        )
         self.sample_table.item(row, 0).setText(saved["name"])
         self.statusBar().showMessage(f"Confirmed expected codes saved to {self.manifest_path}")
 

@@ -2,14 +2,12 @@
 
 from dataclasses import dataclass
 
-from src.utils.strategem_detection import detect_strategems_hybrid
+from src.utils.strategem_detection import HOG_MATCH_THRESHOLD, detect_strategems_hog
 
 
 @dataclass(frozen=True)
 class CurrentDetectionConfig:
-    match_threshold: float = 0.5
-    hybrid_margin: float = 0.0005
-    phash_candidates: int = 15
+    match_threshold: float = HOG_MATCH_THRESHOLD
     skip_first: int = 2
     max_results: int = 4
     include_defaults: bool = False
@@ -26,20 +24,18 @@ def detect_current_flow(
     debug_dir="./output/debug",
     verbose=False,
 ):
-    """Run the same hybrid detector configuration as the main application."""
+    """Run the single HOG detector flow shared with the main application."""
     if not getattr(assets, "templates", None):
         return ([], []) if return_diagnostics else []
 
     config = CURRENT_DETECTION_CONFIG
-    return detect_strategems_hybrid(
+    return detect_strategems_hog(
         screenshot,
         assets,
         match_threshold=config.match_threshold,
         include_defaults=config.include_defaults,
         max_results=config.max_results,
         skip_first=config.skip_first,
-        phash_candidates=config.phash_candidates,
-        hybrid_margin=config.hybrid_margin,
         verbose=verbose,
         return_diagnostics=return_diagnostics,
         debug_dir=debug_dir,

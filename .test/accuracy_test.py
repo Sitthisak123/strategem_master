@@ -31,7 +31,7 @@ GROUP_MANIFEST = GROUP_SAMPLE_DIR / "icon_detection_samples.json"
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Test the current main.py Canny/hybrid icon detector against confirmed samples."
+        description="Test the current main.py icon detector against confirmed samples."
     )
     parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
     parser.add_argument(
@@ -106,8 +106,11 @@ def main(argv=None):
         print(f"Manifest not found: {manifest_path}")
         return 2
 
-    sample_dir = _choose_sample_dir(manifest_path, args.sample_dir)
-    _, samples = discover_samples(sample_dir, manifest_path)
+    if args.group_samples:
+        sample_dir = _resolve_path(args.sample_dir, Path.cwd()) if args.sample_dir else GROUP_SAMPLE_DIR
+    else:
+        sample_dir = _choose_sample_dir(manifest_path, args.sample_dir)
+    _, samples = discover_samples(sample_dir, manifest_path, recursive=args.group_samples)
     if not samples:
         print(f"No sample images found in {sample_dir}")
         return 2
@@ -140,16 +143,44 @@ def main(argv=None):
         if metrics["missing"] or metrics["unexpected"]:
             print(f"     missing={metrics['missing']} unexpected={metrics['unexpected']}")
         if args.verbose:
-            for diagnostic in row["diagnostics"]:
-                candidates = ", ".join(
-                    f"{candidate['code']}={candidate['score']:.3f}"
-                    for candidate in diagnostic.get("candidates", [])[:5]
+            diagnostics = row["diagnostics"]
+            slot_codes = row.get("slot_expected_codes", [])
+            aligned_slots = len(slot_codes) == len(diagnostics)
+            for index, diagnostic in enumerate(diagnostics):
+                target = slot_codes[index] if aligned_slots else None
+                candidates = diagnostic.get("candidates", [])
+                target_candidate = next(
+                    (candidate for candidate in candidates if candidate["code"] == target),
+                    None,
                 )
+                if target_candidate:
+                    score_rank = next(
+                        rank for rank, candidate in enumerate(candidates, start=1)
+                        if candidate["code"] == target
+                    )
+                    target_status = (
+                        f"target={target} score-rank={score_rank} "
+                        f"score={target_candidate['score']:.3f} "
+                        f"hog={target_candidate.get('hog_score', 0):.3f}"
+                    )
+                elif target in diagnostic.get("excluded_codes", []):
+                    target_status = f"target={target} already claimed by an earlier slot"
+                elif target:
+                    target_status = f"target={target} outside diagnostic top candidates"
+                else:
+                    target_status = "slot target unavailable (row counts differ)"
+
+                candidate_text = ", ".join(
+                    f"{candidate['code']}={candidate['score']:.3f}"
+                    f"[hog={candidate.get('hog_score', 0):.2f}]"
+                    for candidate in candidates[:5]
+                )
+                best = diagnostic.get("best_candidate")
+                best_text = f"{best['code']}:{best['score']:.3f}" if best else "none"
                 print(
-                    f"     slot {diagnostic['slot']}: "
-                    f"{diagnostic.get('predicted_code') or 'no match'} "
-                    f"score={diagnostic.get('score')} reason={diagnostic.get('reason')} "
-                    f"candidates=[{candidates}]"
+                    f"     slot {diagnostic['slot']}: {target_status}; "
+                    f"result={diagnostic.get('predicted_code') or 'no match'} best={best_text} "
+                    f"reason={diagnostic.get('reason')} candidates=[{candidate_text}]"
                 )
 
     summary = result["summary"]

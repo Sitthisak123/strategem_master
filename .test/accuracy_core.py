@@ -35,7 +35,7 @@ def load_accuracy_assets():
     return load_detection_assets(csv_file=str(CSV_PATH), img_dir=str(TEMPLATE_DIR))
 
 
-def discover_samples(sample_dir, manifest_path):
+def discover_samples(sample_dir, manifest_path, recursive=False):
     """Combine manifest labels with image files discovered in the selected folder."""
     sample_dir = Path(sample_dir)
     manifest_path = Path(manifest_path)
@@ -47,23 +47,35 @@ def discover_samples(sample_dir, manifest_path):
             "samples": [],
         }
 
-    known = {
+    known_by_path = {
+        Path(row.get("image", "")).as_posix(): row
+        for row in manifest_data.get("samples", [])
+        if row.get("image")
+    }
+    known_by_name = {
         Path(row.get("image", "")).name: row
         for row in manifest_data.get("samples", [])
         if row.get("image")
     }
+    paths = sample_dir.rglob("*") if recursive else sample_dir.iterdir() if sample_dir.is_dir() else ()
     image_files = sorted(
-        path for path in sample_dir.iterdir()
-        if path.is_file() and path.suffix.casefold() in {".png", ".jpg", ".jpeg", ".bmp"}
-    ) if sample_dir.is_dir() else []
+        (
+            path for path in paths
+            if path.is_file() and path.suffix.casefold() in {".png", ".jpg", ".jpeg", ".bmp"}
+        ),
+        key=lambda path: path.as_posix().casefold(),
+    )
     samples = []
     for image_path in image_files:
-        sample = known.get(image_path.name, {
+        relative_image = image_path.relative_to(sample_dir).as_posix()
+        saved_sample = known_by_path.get(relative_image) or known_by_name.get(image_path.name)
+        sample = dict(saved_sample) if saved_sample else {
             "name": image_path.stem,
-            "image": image_path.name,
+            "image": relative_image,
             "expected_codes": [],
             "ground_truth_confirmed": False,
-        })
+        }
+        sample["image"] = relative_image
         samples.append(sample)
     return manifest_data, samples
 
@@ -92,10 +104,14 @@ def compare_codes(expected, actual):
     }
 
 
-def expected_codes_for_sample(sample, assets):
+def slot_expected_codes_for_sample(sample):
     expected = normalize_codes(sample.get("expected_codes", []))
     skip_first = CURRENT_DETECTION_CONFIG.skip_first
-    expected = expected[skip_first:] if len(expected) > skip_first else []
+    return expected[skip_first:] if len(expected) > skip_first else []
+
+
+def expected_codes_for_sample(sample, assets):
+    expected = slot_expected_codes_for_sample(sample)
     if not CURRENT_DETECTION_CONFIG.include_defaults:
         expected = [
             code for code in expected
@@ -166,10 +182,17 @@ def save_confirmed_expected_codes(
     except FileNotFoundError:
         manifest_data = {"description": "Canny/edge icon detection accuracy samples.", "samples": []}
 
-    relative_image = image_path.name
+    try:
+        relative_image = image_path.resolve().relative_to(manifest_path.parent.resolve()).as_posix()
+    except ValueError:
+        relative_image = image_path.name
     samples = manifest_data.setdefault("samples", [])
     sample = next(
-        (row for row in samples if Path(row.get("image", "")).as_posix() == relative_image),
+        (
+            row for row in samples
+            if Path(row.get("image", "")).as_posix() == relative_image
+            or Path(row.get("image", "")).name == image_path.name
+        ),
         None,
     )
     if sample is None:
@@ -214,6 +237,7 @@ def load_prepared_samples(samples, sample_dir, assets):
             "sample": sample,
             "image_path": image_path,
             "frame": frame,
+            "slot_expected_codes": slot_expected_codes_for_sample(sample),
             "expected": expected_codes_for_sample(sample, assets),
         })
     return prepared, skipped
@@ -241,6 +265,7 @@ def evaluate_sample(prepared_sample, assets):
         "name": prepared_sample["sample"].get("name", prepared_sample["image_path"].name),
         "image": str(prepared_sample["image_path"]),
         "expected_codes": expected,
+        "slot_expected_codes": prepared_sample.get("slot_expected_codes", []),
         "actual_codes": actual,
         "metrics": metrics,
         "matches": matches,

@@ -17,6 +17,16 @@ HYBRID_HASH_WEIGHT = 0.20
 MATCH_THRESHOLD = 0.5 #this will be overridden by main.py for more strict matching
 HYBRID_MATCH_MARGIN = 0.005 #this will be overridden by main.py for more strict matching
 PHASH_BITS = 256
+MAX_DIAGNOSTIC_CANDIDATES = 15
+HOG_SIZE = 64
+HOG_MATCH_THRESHOLD = 0.70
+HOG_DESCRIPTOR = cv2.HOGDescriptor(
+    (HOG_SIZE, HOG_SIZE),
+    (24, 24),
+    (8, 8),
+    (8, 8),
+    9,
+)
 MIN_ICON_SIZE = 30
 MAX_ICON_SIZE = 100
 MIN_ICON_AREA = 1800
@@ -220,6 +230,14 @@ def hamming_distance(left, right):
     return int(left ^ right).bit_count()
 
 
+def hog_descriptor(img):
+    gray = ensure_gray(img)
+    resized = cv2.resize(gray, (HOG_SIZE, HOG_SIZE), interpolation=cv2.INTER_AREA)
+    descriptor = HOG_DESCRIPTOR.compute(resized).reshape(-1).astype(np.float32)
+    norm = float(np.linalg.norm(descriptor))
+    return descriptor / norm if norm else descriptor
+
+
 def build_template_features(templates):
     features = {}
     for code, template in templates.items():
@@ -229,6 +247,7 @@ def build_template_features(templates):
             "normalized": normalized,
             "edges": new_edge_features(template),
             "hash": image_phash(template),
+            "hog": hog_descriptor(template),
         }
     return features
 
@@ -661,6 +680,185 @@ def detect_strategems_hybrid(
     )
 
 
+def detect_strategems_hog(
+    screenshot,
+    assets,
+    match_threshold=HOG_MATCH_THRESHOLD,
+    include_defaults=False,
+    max_results=4,
+    skip_first=2,
+    verbose=False,
+    return_diagnostics=False,
+    debug_dir="./output/debug",
+):
+    """Match all detected slots with HOG features and global one-to-one assignment."""
+    hud_img, hud_region = get_hud_region(screenshot)
+    icon_boxes = detect_icon_boxes_new(hud_img, hud_region.scale)
+    visible_boxes = icon_boxes[skip_first:] if len(icon_boxes) > skip_first else []
+    return _match_detected_boxes_hog(
+        icon_boxes=visible_boxes,
+        assets=assets,
+        match_threshold=match_threshold,
+        include_defaults=include_defaults,
+        max_results=max_results,
+        verbose=verbose,
+        return_diagnostics=return_diagnostics,
+        debug_dir=debug_dir,
+        coordinate_offset=(hud_region.left, hud_region.top),
+        slot_offset=skip_first,
+    )
+
+
+def _global_hog_assignment(slot_candidates, match_threshold):
+    pairs = [
+        (candidate["score"], slot_index, candidate["code"])
+        for slot_index, candidates in enumerate(slot_candidates)
+        for candidate in candidates
+        if candidate["score"] >= match_threshold
+    ]
+    selected = {}
+    used_codes = set()
+    for score, slot_index, code in sorted(pairs, key=lambda item: (-item[0], item[1], item[2])):
+        if slot_index in selected or code in used_codes:
+            continue
+        selected[slot_index] = {"score": score, "code": code}
+        used_codes.add(code)
+    return selected
+
+
+def _match_detected_boxes_hog(
+    icon_boxes,
+    assets,
+    match_threshold,
+    include_defaults,
+    max_results,
+    verbose=False,
+    return_diagnostics=False,
+    debug_dir=None,
+    coordinate_offset=(0, 0),
+    slot_offset=0,
+):
+    if debug_dir:
+        os.makedirs(debug_dir, exist_ok=True)
+
+    codes = [
+        code for code in assets.templates
+        if code in assets.strategems_by_code
+    ]
+    slot_candidates = []
+    for _y, _x, _width, _height, icon_region in icon_boxes:
+        query = hog_descriptor(icon_region)
+        candidates = []
+        for code in codes:
+            template_hog = assets.template_features[code].get("hog")
+            if template_hog is None:
+                template_hog = hog_descriptor(assets.templates[code])
+            score = float(np.dot(query, template_hog))
+            candidates.append({
+                "code": code,
+                "name": assets.strategems_by_code[code]["name"],
+                "score": score,
+                "hog_score": score,
+            })
+        candidates.sort(key=lambda item: (-item["score"], item["code"]))
+        slot_candidates.append(candidates)
+
+    assignments = _global_hog_assignment(slot_candidates, match_threshold)
+    detected = []
+    diagnostics = []
+    claimed_before_slot = set()
+
+    for index, (box, candidates) in enumerate(zip(icon_boxes, slot_candidates), start=1):
+        y, x, width, height, icon_region = box
+        slot = index + slot_offset
+        selected = assignments.get(index - 1)
+        best_candidate = candidates[0] if candidates else None
+        second_score = candidates[1]["score"] if len(candidates) > 1 else None
+        margin = (
+            best_candidate["score"] - second_score
+            if best_candidate and second_score is not None else None
+        )
+        diagnostic_candidates = candidates[:MAX_DIAGNOSTIC_CANDIDATES] if return_diagnostics else []
+
+        if debug_dir:
+            for existing_file in os.listdir(debug_dir):
+                if existing_file.startswith(f"slot_{index}_"):
+                    try:
+                        os.remove(os.path.join(debug_dir, existing_file))
+                    except OSError:
+                        pass
+
+        entry = assets.strategems_by_code[selected["code"]] if selected else None
+        score = float(
+            selected["score"]
+            if selected
+            else best_candidate["score"] if best_candidate else 0.0
+        )
+        reason = "matched"
+        accepted = bool(entry)
+        if not selected:
+            reason = (
+                "below_threshold"
+                if not best_candidate or best_candidate["score"] < match_threshold
+                else "global_assignment_conflict"
+            )
+        elif not include_defaults and is_default_strategem(entry):
+            reason = "default_filtered"
+            accepted = False
+        elif entry:
+            result = entry.copy()
+            result["confidence"] = score
+            result["detector"] = "hog"
+            result["match_scale"] = None
+            result["hog_score"] = score
+            result["match_margin"] = margin
+            detected.append(result)
+
+        if debug_dir:
+            status = "match" if selected and reason != "default_filtered" else reason
+            code_suffix = f"_{entry['code']}" if entry else ""
+            cv2.imwrite(os.path.join(debug_dir, f"slot_{index}_{status}{code_suffix}.png"), icon_region)
+
+        if verbose:
+            if selected and reason == "matched":
+                print(f"[hog] icon {slot}: matched {entry['name']} ({score:.3f})")
+            elif selected and reason == "default_filtered":
+                print(f"[hog] icon {slot}: skipped default {entry['name']} ({score:.3f})")
+            else:
+                print(f"[hog] icon {slot}: no match ({reason}; best {score:.3f})")
+
+        if return_diagnostics:
+            diagnostics.append({
+                "slot": slot,
+                "box": {
+                    "x": int(x + coordinate_offset[0]),
+                    "y": int(y + coordinate_offset[1]),
+                    "width": int(width),
+                    "height": int(height),
+                },
+                "predicted_code": entry["code"] if entry else None,
+                "predicted_name": entry["name"] if entry else None,
+                "score": score,
+                "best_candidate": best_candidate,
+                "second_score": second_score,
+                "margin": margin,
+                "accepted": accepted,
+                "reason": reason,
+                "candidates": diagnostic_candidates,
+                "excluded_codes": sorted(claimed_before_slot),
+                "icon_image": icon_region.copy(),
+            })
+
+        if selected:
+            claimed_before_slot.add(selected["code"])
+
+    if max_results is not None and max_results > 0:
+        detected = detected[-max_results:]
+    if return_diagnostics:
+        return detected, diagnostics
+    return detected
+
+
 def _match_detected_boxes(
     icon_boxes,
     assets,
@@ -696,27 +894,31 @@ def _match_detected_boxes(
         os.makedirs(debug_dir, exist_ok=True)
 
     for idx, (y, x, width, height, icon_region) in enumerate(icon_boxes, start=1):
+        excluded_codes = sorted(matched_codes)
         available_codes = [
             code for code in assets.templates
             if code not in matched_codes and code in assets.strategems_by_code
         ]
         query_features = None
+        phash_ranks = {}
+        phash_candidate_count = 0
 
-        if mode == "hybrid":
-            query_features = build_query_features(icon_region)
-            available_codes = shortlist_by_query_hash(
-                query_features["hash"],
-                assets.template_features,
+        if mode in {"hybrid", "new"}:
+            if mode == "hybrid":
+                query_features = build_query_features(icon_region)
+                query_hash = query_features["hash"]
+            else:
+                query_hash = image_phash(icon_region)
+            hash_ranked_codes = sorted(
                 available_codes,
-                limit=phash_candidates,
+                key=lambda code: hamming_distance(query_hash, assets.template_features[code]["hash"]),
             )
-        elif mode == "new":
-            available_codes = shortlist_by_hash(
-                icon_region,
-                assets.template_features,
-                available_codes,
-                limit=phash_candidates,
-            )
+            phash_candidate_count = len(hash_ranked_codes)
+            phash_ranks = {code: rank for rank, code in enumerate(hash_ranked_codes, start=1)}
+            if phash_candidates is not None and 0 < phash_candidates < len(hash_ranked_codes):
+                available_codes = hash_ranked_codes[:phash_candidates]
+            else:
+                available_codes = hash_ranked_codes
 
         best_score = match_threshold
         second_score = -1.0
@@ -746,6 +948,7 @@ def _match_detected_boxes(
                     "edge_score": result.get("edge_score"),
                     "gray_score": result.get("gray_score"),
                     "hash_score": result.get("hash_score"),
+                    "phash_rank": phash_ranks.get(code),
                 })
 
             if result["score"] > best_score:
@@ -755,6 +958,12 @@ def _match_detected_boxes(
                 best_extra = result
             elif result["score"] > second_score:
                 second_score = result["score"]
+
+        diagnostic_candidates = (
+            sorted(scored_candidates, key=lambda item: item["score"], reverse=True)[:MAX_DIAGNOSTIC_CANDIDATES]
+            if return_diagnostics else []
+        )
+        best_candidate = diagnostic_candidates[0] if diagnostic_candidates else None
 
         # -------------------------------------------------------------
         # ระบบ Save ภาพแบบ Replace (ลบของเก่าทิ้ง เซฟของใหม่ทับตามหมายเลข Slot)
@@ -782,12 +991,16 @@ def _match_detected_boxes(
                     "box": {"x": int(x + coordinate_offset[0]), "y": int(y + coordinate_offset[1]), "width": int(width), "height": int(height)},
                     "predicted_code": None,
                     "predicted_name": None,
-                    "score": None,
+                    "score": best_candidate["score"] if best_candidate else None,
+                    "best_candidate": best_candidate,
                     "second_score": float(second_score) if second_score >= 0 else None,
                     "margin": None,
                     "accepted": False,
                     "reason": "below_threshold",
-                    "candidates": sorted(scored_candidates, key=lambda item: item["score"], reverse=True)[:5],
+                    "candidates": diagnostic_candidates,
+                    "phash_rank_by_code": phash_ranks,
+                    "phash_candidate_count": phash_candidate_count,
+                    "excluded_codes": excluded_codes,
                     "icon_image": icon_region.copy(),
                 })
             continue
@@ -815,7 +1028,10 @@ def _match_detected_boxes(
                     "margin": float(margin),
                     "accepted": False,
                     "reason": "ambiguous",
-                    "candidates": sorted(scored_candidates, key=lambda item: item["score"], reverse=True)[:5],
+                    "candidates": diagnostic_candidates,
+                    "phash_rank_by_code": phash_ranks,
+                    "phash_candidate_count": phash_candidate_count,
+                    "excluded_codes": excluded_codes,
                     "icon_image": icon_region.copy(),
                 })
             continue
@@ -841,7 +1057,10 @@ def _match_detected_boxes(
                     "margin": float(margin),
                     "accepted": False,
                     "reason": "default_filtered",
-                    "candidates": sorted(scored_candidates, key=lambda item: item["score"], reverse=True)[:5],
+                    "candidates": diagnostic_candidates,
+                    "phash_rank_by_code": phash_ranks,
+                    "phash_candidate_count": phash_candidate_count,
+                    "excluded_codes": excluded_codes,
                     "icon_image": icon_region.copy(),
                 })
             continue
@@ -867,7 +1086,10 @@ def _match_detected_boxes(
                 "margin": float(margin),
                 "accepted": True,
                 "reason": "matched",
-                "candidates": sorted(scored_candidates, key=lambda item: item["score"], reverse=True)[:5],
+                "candidates": diagnostic_candidates,
+                "phash_rank_by_code": phash_ranks,
+                "phash_candidate_count": phash_candidate_count,
+                "excluded_codes": excluded_codes,
                 "icon_image": icon_region.copy(),
             })
 
