@@ -515,7 +515,13 @@ def clamp_match_score(score):
     return max(0.0, float(score)) if np.isfinite(score) else 0.0
 
 
-def hybrid_template_match(query_features, template_feature):
+def hybrid_template_match(
+    query_features,
+    template_feature,
+    edge_weight=HYBRID_EDGE_WEIGHT,
+    gray_weight=HYBRID_GRAY_WEIGHT,
+    hash_weight=HYBRID_HASH_WEIGHT,
+):
     scales = fit_template_scales(query_features["edges"], template_feature["edges"])
     edge_result = match_edges(query_features["edges"], template_feature["edges"], scales)
     gray_result = match_edges(
@@ -527,9 +533,9 @@ def hybrid_template_match(query_features, template_feature):
     gray_score = clamp_match_score(gray_result["score"])
     phash_score = hash_similarity(query_features["hash"], template_feature["hash"])
     score = (
-        (edge_score * HYBRID_EDGE_WEIGHT)
-        + (gray_score * HYBRID_GRAY_WEIGHT)
-        + (phash_score * HYBRID_HASH_WEIGHT)
+        (edge_score * edge_weight)
+        + (gray_score * gray_weight)
+        + (phash_score * hash_weight)
     )
 
     return {
@@ -571,6 +577,8 @@ def detect_strategems_old(
     max_results=4,
     skip_first=2,
     verbose=False,
+    return_diagnostics=False,
+    debug_dir="./output/debug",
 ):
     hud_img = screenshot[30:800, 30:600]
     icon_boxes = detect_icon_boxes_old(hud_img)
@@ -582,6 +590,10 @@ def detect_strategems_old(
         max_results=max_results,
         mode="old",
         verbose=verbose,
+        return_diagnostics=return_diagnostics,
+        debug_dir=debug_dir,
+        coordinate_offset=(30, 30),
+        slot_offset=skip_first,
     )
 
 
@@ -594,6 +606,8 @@ def detect_strategems_new(
     skip_first=2,
     phash_candidates=15,
     verbose=False,
+    return_diagnostics=False,
+    debug_dir="./output/debug",
 ):
     hud_img, hud_region = get_hud_region(screenshot)
     icon_boxes = detect_icon_boxes_new(hud_img, hud_region.scale)
@@ -606,6 +620,10 @@ def detect_strategems_new(
         mode="new",
         phash_candidates=phash_candidates,
         verbose=verbose,
+        return_diagnostics=return_diagnostics,
+        debug_dir=debug_dir,
+        coordinate_offset=(hud_region.left, hud_region.top),
+        slot_offset=skip_first,
     )
 
 
@@ -619,6 +637,9 @@ def detect_strategems_hybrid(
     phash_candidates=15,
     hybrid_margin=HYBRID_MATCH_MARGIN,
     verbose=False,
+    hybrid_weights=None,
+    return_diagnostics=False,
+    debug_dir="./output/debug",
 ):
     hud_img, hud_region = get_hud_region(screenshot)
     icon_boxes = detect_icon_boxes_new(hud_img, hud_region.scale)
@@ -632,6 +653,11 @@ def detect_strategems_hybrid(
         phash_candidates=phash_candidates,
         hybrid_margin=hybrid_margin,
         verbose=verbose,
+        hybrid_weights=hybrid_weights,
+        return_diagnostics=return_diagnostics,
+        debug_dir=debug_dir,
+        coordinate_offset=(hud_region.left, hud_region.top),
+        slot_offset=skip_first,
     )
 
 
@@ -645,15 +671,31 @@ def _match_detected_boxes(
     phash_candidates=None,
     hybrid_margin=0.0,
     verbose=False,
+    hybrid_weights=None,
+    return_diagnostics=False,
+    debug_dir=None,
+    coordinate_offset=(0, 0),
+    slot_offset=0,
 ):
     detected = []
+    diagnostics = []
     matched_codes = set()
+    edge_weight, gray_weight, hash_weight = hybrid_weights or (
+        HYBRID_EDGE_WEIGHT,
+        HYBRID_GRAY_WEIGHT,
+        HYBRID_HASH_WEIGHT,
+    )
+    if mode == "hybrid":
+        if any(weight < 0 for weight in (edge_weight, gray_weight, hash_weight)):
+            raise ValueError("Hybrid weights must be non-negative.")
+        if not np.isclose(edge_weight + gray_weight + hash_weight, 1.0, atol=1e-6):
+            raise ValueError("Hybrid weights must sum to 1.0.")
     
     # โฟลเดอร์สำหรับเซฟรูประหว่างทำงาน
-    debug_dir = "./output/debug"
-    os.makedirs(debug_dir, exist_ok=True)
+    if debug_dir:
+        os.makedirs(debug_dir, exist_ok=True)
 
-    for idx, (_y, _x, _w, _h, icon_region) in enumerate(icon_boxes, start=1):
+    for idx, (y, x, width, height, icon_region) in enumerate(icon_boxes, start=1):
         available_codes = [
             code for code in assets.templates
             if code not in matched_codes and code in assets.strategems_by_code
@@ -680,14 +722,31 @@ def _match_detected_boxes(
         second_score = -1.0
         best_entry = None
         best_extra = {}
+        scored_candidates = [] if return_diagnostics else None
 
         for code in available_codes:
             if mode == "old":
                 result = old_template_match(icon_region, assets.templates[code])
             elif mode == "hybrid":
-                result = hybrid_template_match(query_features, assets.template_features[code])
+                result = hybrid_template_match(
+                    query_features,
+                    assets.template_features[code],
+                    edge_weight=edge_weight,
+                    gray_weight=gray_weight,
+                    hash_weight=hash_weight,
+                )
             else:
                 result = new_template_match(icon_region, assets.template_features[code])
+
+            if return_diagnostics:
+                scored_candidates.append({
+                    "code": code,
+                    "name": assets.strategems_by_code[code]["name"],
+                    "score": float(result["score"]),
+                    "edge_score": result.get("edge_score"),
+                    "gray_score": result.get("gray_score"),
+                    "hash_score": result.get("hash_score"),
+                })
 
             if result["score"] > best_score:
                 second_score = best_score
@@ -700,41 +759,91 @@ def _match_detected_boxes(
         # -------------------------------------------------------------
         # ระบบ Save ภาพแบบ Replace (ลบของเก่าทิ้ง เซฟของใหม่ทับตามหมายเลข Slot)
         # 1. ค้นหาและลบภาพเก่าของ Slot นี้ทิ้งก่อน
-        for existing_file in os.listdir(debug_dir):
-            if existing_file.startswith(f"slot_{idx}_"):
-                try:
-                    os.remove(os.path.join(debug_dir, existing_file))
-                except Exception:
-                    pass
+        if debug_dir:
+            for existing_file in os.listdir(debug_dir):
+                if existing_file.startswith(f"slot_{idx}_"):
+                    try:
+                        os.remove(os.path.join(debug_dir, existing_file))
+                    except OSError:
+                        pass
 
         # 2. เซฟภาพใหม่ด้วยชื่อที่ระบุสถานะชัดเจน
         if not best_entry:
-            mismatch_filename = os.path.join(debug_dir, f"slot_{idx}_mismatch.png")
-            cv2.imwrite(mismatch_filename, icon_region)
+            mismatch_filename = None
+            if debug_dir:
+                mismatch_filename = os.path.join(debug_dir, f"slot_{idx}_mismatch.png")
+                cv2.imwrite(mismatch_filename, icon_region)
             if verbose:
-                print(f"[{mode}] icon {idx}: no match (saved to {mismatch_filename})")
+                suffix = f" (saved to {mismatch_filename})" if mismatch_filename else ""
+                print(f"[{mode}] icon {idx}: no match (best score: {best_score:.3f}){suffix}")
+            if return_diagnostics:
+                diagnostics.append({
+                    "slot": idx + slot_offset,
+                    "box": {"x": int(x + coordinate_offset[0]), "y": int(y + coordinate_offset[1]), "width": int(width), "height": int(height)},
+                    "predicted_code": None,
+                    "predicted_name": None,
+                    "score": None,
+                    "second_score": float(second_score) if second_score >= 0 else None,
+                    "margin": None,
+                    "accepted": False,
+                    "reason": "below_threshold",
+                    "candidates": sorted(scored_candidates, key=lambda item: item["score"], reverse=True)[:5],
+                    "icon_image": icon_region.copy(),
+                })
             continue
 
         margin = best_score - second_score
         if mode == "hybrid" and second_score >= match_threshold and margin < hybrid_margin:
-            ambiguous_filename = os.path.join(debug_dir, f"slot_{idx}_ambiguous_{best_entry['code']}.png")
-            cv2.imwrite(ambiguous_filename, icon_region)
+            ambiguous_filename = None
+            if debug_dir:
+                ambiguous_filename = os.path.join(debug_dir, f"slot_{idx}_ambiguous_{best_entry['code']}.png")
+                cv2.imwrite(ambiguous_filename, icon_region)
             if verbose:
+                suffix = f" (saved to {ambiguous_filename})" if ambiguous_filename else ""
                 print(
                     f"[{mode}] icon {idx}: ambiguous {best_entry['name']} "
-                    f"({best_score:.3f}, margin {margin:.3f}) (saved to {ambiguous_filename})"
+                    f"({best_score:.3f}, margin {margin:.3f}){suffix}"
                 )
+            if return_diagnostics:
+                diagnostics.append({
+                    "slot": idx + slot_offset,
+                    "box": {"x": int(x + coordinate_offset[0]), "y": int(y + coordinate_offset[1]), "width": int(width), "height": int(height)},
+                    "predicted_code": best_entry["code"],
+                    "predicted_name": best_entry["name"],
+                    "score": float(best_score),
+                    "second_score": float(second_score),
+                    "margin": float(margin),
+                    "accepted": False,
+                    "reason": "ambiguous",
+                    "candidates": sorted(scored_candidates, key=lambda item: item["score"], reverse=True)[:5],
+                    "icon_image": icon_region.copy(),
+                })
             continue
 
         # กรณี Match สำเร็จ
-        match_filename = os.path.join(debug_dir, f"slot_{idx}_match_{best_entry['code']}.png")
-        cv2.imwrite(match_filename, icon_region)
+        if debug_dir:
+            match_filename = os.path.join(debug_dir, f"slot_{idx}_match_{best_entry['code']}.png")
+            cv2.imwrite(match_filename, icon_region)
         # -------------------------------------------------------------
 
         matched_codes.add(best_entry["code"])
         if not include_defaults and is_default_strategem(best_entry):
             if verbose:
                 print(f"[{mode}] icon {idx}: skipped default {best_entry['name']} ({best_score:.3f})")
+            if return_diagnostics:
+                diagnostics.append({
+                    "slot": idx + slot_offset,
+                    "box": {"x": int(x + coordinate_offset[0]), "y": int(y + coordinate_offset[1]), "width": int(width), "height": int(height)},
+                    "predicted_code": best_entry["code"],
+                    "predicted_name": best_entry["name"],
+                    "score": float(best_score),
+                    "second_score": float(second_score),
+                    "margin": float(margin),
+                    "accepted": False,
+                    "reason": "default_filtered",
+                    "candidates": sorted(scored_candidates, key=lambda item: item["score"], reverse=True)[:5],
+                    "icon_image": icon_region.copy(),
+                })
             continue
 
         entry = best_entry.copy()
@@ -747,6 +856,20 @@ def _match_detected_boxes(
             entry["hash_score"] = best_extra.get("hash_score")
             entry["match_margin"] = margin
         detected.append(entry)
+        if return_diagnostics:
+            diagnostics.append({
+                "slot": idx + slot_offset,
+                "box": {"x": int(x + coordinate_offset[0]), "y": int(y + coordinate_offset[1]), "width": int(width), "height": int(height)},
+                "predicted_code": best_entry["code"],
+                "predicted_name": best_entry["name"],
+                "score": float(best_score),
+                "second_score": float(second_score),
+                "margin": float(margin),
+                "accepted": True,
+                "reason": "matched",
+                "candidates": sorted(scored_candidates, key=lambda item: item["score"], reverse=True)[:5],
+                "icon_image": icon_region.copy(),
+            })
 
         if verbose:
             extra = ""
@@ -760,5 +883,9 @@ def _match_detected_boxes(
             print(f"[{mode}] icon {idx}: matched {entry['name']} ({best_score:.3f}){extra}")
 
     if max_results is None or max_results <= 0:
-        return detected
-    return detected[-max_results:] if len(detected) > max_results else detected
+        limited_detected = detected
+    else:
+        limited_detected = detected[-max_results:] if len(detected) > max_results else detected
+    if return_diagnostics:
+        return limited_detected, diagnostics
+    return limited_detected

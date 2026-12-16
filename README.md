@@ -47,10 +47,11 @@ src/strategems.csv
 Each row must contain:
 
 ```csv
-Index,OriginalName,Name,Code
-20,MGX-42 Bullet Storm,Bullet Storm,414321
+Index,Category,OriginalName,Name,Code
+20,Support Weapons,MGX-42 Bullet Storm,Bullet Storm,414321
 ```
 
+`Category` keeps the wiki section such as `Support Weapons` or `Mission Stratagems`.
 `OriginalName` is the full wiki name. `Name` is generated after the project
 rule and is used by the runtime UI, logs, and detection results.
 
@@ -197,6 +198,29 @@ Save debug overlay images:
 ```powershell
 .\.venv\Scripts\python.exe .test\accuracy_test.py --debug-dir output\accuracy_debug --verbose
 ```
+
+### GUI Workbench
+
+Launch the standalone labeling and evaluation window without starting the overlay:
+
+```powershell
+.\.venv\Scripts\python.exe .test\accuracy_gui.py
+```
+
+The default dataset is `src/img/group/testSamples/`. Add PNG/JPG screenshots
+there; the tool discovers them automatically. Select an image, run OCR to get
+code proposals, then review the detected text and edit the complete ordered
+expected-code sequence. Labels are only saved after you explicitly confirm
+them; the manifest is written to `src/img/group/testSamples/samples.json`.
+Unconfirmed images are excluded from evaluation.
+Use the image-view selector to switch between the full screenshot and a zoomed
+crop of the detected icons with their adjacent stratagem names.
+
+The Compare & sweep tab runs old/new/hybrid detector comparisons, reports
+Micro F1, exact-sample rate, per-sample results, and false positives/negatives
+by code. Parameter sweep ranks configurations by Micro F1, then exact-sample
+rate. Reports and annotated screenshots are saved under
+`output/accuracy_reports/`; the tool does not use or clear `output/debug/`.
 
 ## OCR Notes
 

@@ -70,9 +70,13 @@ def load_manifest(path):
 def get_sample_dir(manifest_path, manifest_data, sample_dir_arg):
     if sample_dir_arg:
         sample_dir = Path(sample_dir_arg)
-    else:
-        sample_dir = Path(manifest_data.get("sample_dir", manifest_path.parent))
+        return sample_dir.resolve() if sample_dir.is_absolute() else (Path.cwd() / sample_dir).resolve()
 
+    configured_dir = manifest_data.get("sample_dir")
+    if not configured_dir:
+        return manifest_path.parent.resolve()
+
+    sample_dir = Path(configured_dir)
     if sample_dir.is_absolute():
         return sample_dir
     return (manifest_path.parent / sample_dir).resolve()
@@ -114,6 +118,7 @@ def run_detector(name, frame, assets, args, max_results, skip_first):
             max_results=max_results,
             skip_first=skip_first,
             verbose=args.verbose,
+            debug_dir=None,
         )
 
     if name == "hybrid":
@@ -127,6 +132,7 @@ def run_detector(name, frame, assets, args, max_results, skip_first):
             phash_candidates=args.phash_candidates,
             hybrid_margin=args.hybrid_margin,
             verbose=args.verbose,
+            debug_dir=None,
         )
 
     return detect_strategems_new(
@@ -138,6 +144,7 @@ def run_detector(name, frame, assets, args, max_results, skip_first):
         skip_first=skip_first,
         phash_candidates=args.phash_candidates,
         verbose=args.verbose,
+        debug_dir=None,
     )
 
 
