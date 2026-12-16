@@ -1,0 +1,58 @@
+{
+  "description": "Canny/edge icon detection accuracy samples.",
+  "samples": [
+    {
+      "name": "Screenshot 2026-12-16 145208",
+      "image": "Screenshot 2026-12-16 145208.png",
+      "expected_codes": [
+        "24312",
+        "4423",
+        "22441313",
+        "2342",
+        "421211",
+        "22123",
+        "343434",
+        "34234",
+        "414224",
+        "43213"
+      ],
+      "ground_truth_confirmed": true,
+      "apply_skip_first_to_expected": true
+    },
+    {
+      "name": "Screenshot 2026-12-16 143018",
+      "image": "Screenshot 2026-12-16 143018.png",
+      "expected_codes": [
+        "24312",
+        "4423",
+        "22441313",
+        "2342",
+        "421211",
+        "22123",
+        "3422144",
+        "34234",
+        "434123",
+        "414224"
+      ],
+      "ground_truth_confirmed": true,
+      "apply_skip_first_to_expected": true
+    },
+    {
+      "name": "Screenshot 2026-12-16 134657",
+      "image": "Screenshot 2026-12-16 134657.png",
+      "expected_codes": [
+        "24312",
+        "4423",
+        "2342",
+        "421211",
+        "22123",
+        "233",
+        "34234",
+        "41344",
+        "414224"
+      ],
+      "ground_truth_confirmed": true,
+      "apply_skip_first_to_expected": true
+    }
+  ]
+}

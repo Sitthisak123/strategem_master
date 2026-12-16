@@ -13,10 +13,10 @@ from PyQt5.QtCore import QTimer
 from overlay_window import OverlayWindow
 from icon_regions_overlay import IconRegionsOverlay
 from src.utils.strategem_detection import (
-    detect_strategems_hybrid,
     load_detection_assets as load_detection_assets_for_matching,
     detect_icon_boxes_new,
 )
+from src.utils.current_detection import detect_current_flow
 from src.utils.screen_regions import get_hud_region, scale_pixels
 import functools
 from threading import Thread
@@ -25,16 +25,13 @@ from queue import Queue, Empty as QueueEmpty, Full as QueueFull
 # Setup directories and CSV
 IMG_DIR = "./img"
 CSV_FILE = "./src/strategems.csv"
-MATCH_THRESHOLD = 0.5
-HYBRID_MATCH_MARGIN = 0.0005
-PHASH_CANDIDATES = 15
 
 HOTKEY_DEBOUNCE_DELAY = 0.2  # 200ms debounce delay for hotkeys
 last_hotkey_time = {}
 pyautogui.PAUSE = 0.03  # Reduced delay between PyAutoGUI actions
 
 # hotkeys
-EXIT_KEYS = "ctrl+c"
+EXIT_KEYS = "ctrl+end"
 REINFORCE_KEYS = {
     "name": "reinforce",
     "key": "g",
@@ -208,15 +205,9 @@ def run_enhanced_canny_template_match(screenshot):
         print(f"[DEBUG] No templates loaded. Template count: {len(DETECTION_ASSETS.templates)}")
         return []
 
-    return detect_strategems_hybrid(
+    return detect_current_flow(
         screenshot,
         DETECTION_ASSETS,
-        match_threshold=MATCH_THRESHOLD,
-        include_defaults=False,
-        max_results=4,
-        skip_first=2,
-        phash_candidates=PHASH_CANDIDATES,
-        hybrid_margin=HYBRID_MATCH_MARGIN,
         verbose=True,
     )
 

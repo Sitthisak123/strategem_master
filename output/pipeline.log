@@ -1,30 +1,28 @@
-[2026-09-30 13:35:25] === Helldivers 2 Asset Pipeline Starting ===
-[2026-09-30 13:35:25] Preparing directory: ./img
-[2026-09-30 13:35:25] Fetching data from https://helldivers.wiki.gg/wiki/Stratagems...
-[2026-09-30 13:35:26] [OK] Saved 116 items to CSV via requests.
-[2026-09-30 13:35:26] 
+[2026-12-16 12:51:39] === Helldivers 2 Asset Pipeline Starting ===
+[2026-12-16 12:51:39] Preparing directory: ./img
+[2026-12-16 12:51:39] Fetching data from https://helldivers.wiki.gg/wiki/Stratagems...
+[2026-12-16 12:51:40] [OK] Saved 122 items to CSV via requests.
+[2026-12-16 12:51:40] 
 [*] Starting icon extraction process with Advanced HUD Detection...
-[2026-09-30 13:35:26] Found 90 existing icon(s) in './img'. They will be skipped.
-[2026-09-30 13:35:26] 
-[1/1] Processing: 5-2.png
-[2026-09-30 13:35:27]   Skipped first/default icon slot 1
-[2026-09-30 13:35:27]   Skipped first/default icon slot 2
-[2026-09-30 13:35:27]   Skipped first/default icon slot 3
-[2026-09-30 13:35:28]   Detected: 'MAELSTROM' -> Maelstrom (Index: 68, OCR score: 1.080)
-[2026-09-30 13:35:28]   Detected: 'EAGLEGASAIRSTRIKE-' -> Eagle Gas Airstrike (Index: 13, OCR score: 1.080)
-[2026-09-30 13:35:29]   Detected: 'PATRIOTEXOSUIT' -> Patriot Exosuit (Index: 71, OCR score: 1.080)
-[2026-09-30 13:35:30]   Detected: 'MELTAGUN' -> Meltagun (Index: 53, OCR score: 1.080)
-[2026-09-30 13:35:31]   Detected: 'EAGLESTRAFINGRUN' -> Eagle Strafing Run (Index: 14, OCR score: 1.080)
-[2026-09-30 13:35:31]   Saved: 1432144.png (score: 1.080, text: 'PATRIOTEXOSUIT', source: 5-2.png)
-[2026-09-30 13:35:31]   Skipped existing: 143414213.png (candidate score 1.080 <= saved score 1.080)
-[2026-09-30 13:35:31]   Saved: 2313.png (score: 1.080, text: 'EAGLEGASAIRSTRIKE-', source: 5-2.png)
-[2026-09-30 13:35:31]   Skipped existing: 233.png (candidate score 1.080 <= saved score 1.080)
-[2026-09-30 13:35:31]   Saved: 412114.png (score: 1.080, text: 'MELTAGUN', source: 5-2.png)
-[2026-09-30 13:35:31]   [OK] Saved 3 new icon(s), replaced 0 icon(s).
-[2026-09-30 13:35:31] 
+[2026-12-16 12:51:40] Found 96 existing icon(s) in './img'. They will be skipped.
+[2026-12-16 12:51:40] 
+[1/1] Processing: Screenshot 2026-11-07 155214.png
+[2026-12-16 12:51:41]   Skipped first/default icon slot 1
+[2026-12-16 12:51:41]   Skipped first/default icon slot 2
+[2026-12-16 12:51:41]   Skipped first/default icon slot 3
+[2026-12-16 12:51:44]   Detected: 'APEX' -> Apex (Index: 40, OCR score: 1.080)
+[2026-12-16 12:51:46]   Detected: 'NOVA' -> Nova (Index: 56, OCR score: 1.080)
+[2026-12-16 12:51:48]   Detected: 'SHIELDGENERATORRELAY' -> Shield Generator Relay (Index: 95, OCR score: 1.080)
+[2026-12-16 12:51:51]   Detected: 'SUPPLYFRU' -> Supply FRV (Index: 77, OCR score: 0.889)
+[2026-12-16 12:51:51]   Skipped existing: 1411423.png (candidate score 0.889 <= saved score 1.027)
+[2026-12-16 12:51:51]   Skipped existing: 411241.png (candidate score 1.080 <= saved score 1.080)
+[2026-12-16 12:51:51]   Skipped existing: 41344.png (candidate score 1.080 <= saved score 1.080)
+[2026-12-16 12:51:51]   Skipped existing: 441313.png (candidate score 1.080 <= saved score 1.080)
+[2026-12-16 12:51:51]   [OK] Saved 0 new icon(s), replaced 0 icon(s).
+[2026-12-16 12:51:51] 
 
 === Processing Complete ===
-[2026-09-30 13:35:31] Icon extraction summary: Found 93/114 unique icons.
-[2026-09-30 13:35:31] Found 21 missing icons. Writing details to 'missing_icons.log'.
-[2026-09-30 13:35:31] 
-=== Pipeline Finished in 5.68s ===
+[2026-12-16 12:51:51] Icon extraction summary: Found 96/98 unique icons.
+[2026-12-16 12:51:51] Found 4 standard missing icons and 20 mission missing icons. Writing details to 'missing_icons.log'.
+[2026-12-16 12:51:51] 
+=== Pipeline Finished in 11.96s ===

@@ -3,24 +3,31 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TEST_DIR = Path(__file__).resolve().parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 if str(TEST_DIR) not in sys.path:
     sys.path.insert(0, str(TEST_DIR))
 
 from accuracy_core import (
+    CURRENT_DETECTION_CONFIG,
     compare_codes,
     discover_samples,
+    expected_codes_for_sample,
     is_sample_confirmed,
-    parse_weight_triples,
     save_confirmed_expected_codes,
     summarize_samples,
 )
+from src.utils.current_detection import detect_current_flow
 
 
 class AccuracyCoreTests(unittest.TestCase):
-    def test_compare_codes_uses_multiset_for_precision_and_order_for_exact(self):
+    def test_compare_codes_uses_multiset_for_metrics_and_order_for_exact(self):
         result = compare_codes(["a", "b"], ["b", "a"])
         self.assertEqual(result["correct"], 2)
         self.assertEqual(result["precision"], 1.0)
@@ -39,7 +46,7 @@ class AccuracyCoreTests(unittest.TestCase):
             self.assertEqual([sample["image"] for sample in samples], ["screen.png"])
             self.assertFalse(is_sample_confirmed(samples[0]))
 
-    def test_saving_labels_marks_ground_truth_confirmed_and_skip_aware(self):
+    def test_saving_labels_marks_ground_truth_confirmed(self):
         with TemporaryDirectory() as temp_dir:
             tmp_path = Path(temp_dir)
             image_path = tmp_path / "screen.png"
@@ -56,7 +63,23 @@ class AccuracyCoreTests(unittest.TestCase):
             self.assertEqual(saved["expected_codes"], ["12", "34"])
             self.assertTrue(saved["apply_skip_first_to_expected"])
 
-    def test_summary_reports_dataset_micro_metrics_and_error_counts(self):
+    def test_expected_codes_follow_current_runtime_skip_filter_and_result_limit(self):
+        assets = SimpleNamespace(
+            strategems_by_code={
+                "d1": {"name": "Reinforce"},
+                "d2": {"name": "Resupply"},
+                "d3": {"name": "Eagle Rearm"},
+            }
+        )
+
+        expected = expected_codes_for_sample(
+            {"expected_codes": ["d1", "d2", "d3", "a", "b", "c", "d", "e"]},
+            assets,
+        )
+
+        self.assertEqual(expected, ["b", "c", "d", "e"])
+
+    def test_summary_reports_micro_metrics_and_error_counts(self):
         sample = {
             "metrics": {
                 "exact": False,
@@ -77,8 +100,25 @@ class AccuracyCoreTests(unittest.TestCase):
         self.assertEqual(result["false_positives"], {"c": 1})
         self.assertEqual(result["false_negatives"], {"b": 1})
 
-    def test_weight_presets_require_normalized_triples(self):
-        self.assertEqual(parse_weight_triples("0.4,0.4,0.2"), [(0.4, 0.4, 0.2)])
+    def test_current_flow_uses_main_runtime_detector_settings(self):
+        assets = SimpleNamespace(templates={"sample": object()})
+        with patch("src.utils.current_detection.detect_strategems_hybrid", return_value=([], [])) as detector:
+            detect_current_flow(
+                object(),
+                assets,
+                return_diagnostics=True,
+                debug_dir=None,
+                verbose=False,
+            )
+
+        kwargs = detector.call_args.kwargs
+        self.assertEqual(kwargs["match_threshold"], CURRENT_DETECTION_CONFIG.match_threshold)
+        self.assertEqual(kwargs["hybrid_margin"], CURRENT_DETECTION_CONFIG.hybrid_margin)
+        self.assertEqual(kwargs["phash_candidates"], CURRENT_DETECTION_CONFIG.phash_candidates)
+        self.assertEqual(kwargs["skip_first"], CURRENT_DETECTION_CONFIG.skip_first)
+        self.assertEqual(kwargs["max_results"], CURRENT_DETECTION_CONFIG.max_results)
+        self.assertFalse(kwargs["include_defaults"])
+        self.assertTrue(kwargs["return_diagnostics"])
 
 
 if __name__ == "__main__":

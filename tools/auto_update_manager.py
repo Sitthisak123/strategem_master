@@ -5,7 +5,6 @@ import sys
 from datetime import datetime
 
 import requests
-from bs4 import BeautifulSoup
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SRC_UTILS_DIR = os.path.join(PROJECT_ROOT, "src", "utils")
@@ -13,7 +12,10 @@ if SRC_UTILS_DIR not in sys.path:
     sys.path.insert(0, SRC_UTILS_DIR)
 
 from automation_pipeline import main_pipeline
-from wiki_browser_fallback import fetch_strategems_via_browser
+from wiki_browser_fallback import (
+    extract_strategem_entries_from_html,
+    fetch_strategems_via_browser,
+)
 
 
 WIKI_URL = "https://helldivers.wiki.gg/wiki/Stratagems"
@@ -59,6 +61,69 @@ def update_local_version(dt):
         file_obj.write(dt.isoformat())
 
 
+MISSION_STRATEGEM_NAMES = {
+    "aquifer drill",
+    "activate e711 extraction drill",
+    "cargo container",
+    "call in super destroyer",
+    "dark fluid vessel",
+    "eagle rearm",
+    "hellbomb",
+    "hive breaker drill",
+    "nux223 hellbomb",
+    "orbital illumination flare",
+    "portable comms relay",
+    "prospecting drill",
+    "reinforce",
+    "reinforcement pods",
+    "resupply",
+    "seaf artillery",
+    "seismic probe",
+    "sos beacon",
+    "sssd delivery",
+    "super earth flag",
+    "tactical video camera",
+    "tectonic drill",
+    "upload data",
+}
+MISSION_STRATEGEM_KEYS = {re.sub(r"[^a-z0-9]+", "", name.casefold()) for name in MISSION_STRATEGEM_NAMES}
+
+
+def is_mission_strategem_name(value):
+    if not value:
+        return False
+    normalized = re.sub(r"[^a-z0-9]+", "", value.casefold())
+    return normalized in MISSION_STRATEGEM_KEYS
+
+
+def is_mission_strategem_entry(entry):
+    category = (entry.get("Category") or "").strip()
+    if category and "mission" in category.casefold() and "stratagem" in category.casefold():
+        return True
+    if category:
+        return False
+
+    name = (entry.get("Name") or entry.get("OriginalName") or "").strip()
+    return is_mission_strategem_name(name)
+
+
+def get_comparable_remote_entries(entries):
+    comparable = set()
+    for entry in entries:
+        if is_mission_strategem_entry(entry):
+            continue
+
+        name = (
+            entry.get("Name")
+            or entry.get("OriginalName")
+            or ""
+        ).strip()
+        code = (entry.get("Code") or "").strip()
+        if name and code:
+            comparable.add((name, code))
+    return comparable
+
+
 def load_local_strategem_entries():
     """Load local CSV entries and report local CSV issues."""
     issues = []
@@ -82,7 +147,12 @@ def load_local_strategem_entries():
             entries = set()
             codes = set()
             for row in reader:
+                category = (row.get("Category") or "").strip()
+                if category and "mission" in category.casefold() and "stratagem" in category.casefold():
+                    continue
                 name = (row.get("OriginalName") or row.get("Name") or "").strip()
+                if is_mission_strategem_name(name):
+                    continue
                 code = (row.get("Code") or "").strip()
                 if not name or not code:
                     continue
@@ -100,57 +170,8 @@ def load_local_strategem_entries():
 
 def extract_entries_from_html(html_text):
     """Extract strategem entries from raw wiki HTML."""
-    direction_map = {"LEFT": "1", "UP": "2", "RIGHT": "3", "DOWN": "4"}
-    soup = BeautifulSoup(html_text, "html.parser")
-    tables = soup.find_all("table", class_="wikitable")
-    if not tables:
-        raise RuntimeError("No wiki tables with class 'wikitable' were found.")
-
-    entries = set()
-    for table in tables:
-        for row in table.find_all("tr"):
-            cells = row.find_all(["td", "th"])
-            if len(cells) < 2:
-                continue
-
-            code_cell = None
-            name_cell = None
-            for index, cell in enumerate(cells):
-                if cell.find("span", class_="Stratagemcodeicon"):
-                    code_cell = cell
-                    if index > 0:
-                        name_cell = cells[index - 1]
-                    break
-
-            if not code_cell or not name_cell:
-                continue
-
-            name = name_cell.get_text(strip=True)
-            arrow_imgs = code_cell.find_all("img")
-            if (
-                not name
-                or not arrow_imgs
-                or len(name) > 40
-                or any(token in name for token in ["Cooldown", "Cost", "Uses"])
-            ):
-                continue
-
-            code_parts = []
-            for img in arrow_imgs:
-                match = re.search(r"Arrow\s(\w+)", img.get("alt", ""), re.I)
-                if match:
-                    mapped = direction_map.get(match.group(1).upper())
-                    if mapped:
-                        code_parts.append(mapped)
-
-            code = "".join(code_parts)
-            if name and code:
-                entries.add((name, code))
-
-    if not entries:
-        raise RuntimeError("Wiki responded, but no strategem entries could be parsed.")
-
-    return entries
+    entries = extract_strategem_entries_from_html(html_text)
+    return get_comparable_remote_entries(entries)
 
 
 def fetch_remote_snapshot():
@@ -173,11 +194,7 @@ def fetch_remote_snapshot():
     except Exception as request_error:
         try:
             payload = fetch_strategems_via_browser()
-            entries = {
-                ((item.get("Name") or "").strip(), (item.get("Code") or "").strip())
-                for item in payload.get("entries", [])
-                if (item.get("Name") or "").strip() and (item.get("Code") or "").strip()
-            }
+            entries = get_comparable_remote_entries(payload.get("entries") or [])
             if not entries:
                 raise RuntimeError("Playwright fallback loaded the page but returned no strategem entries.")
 

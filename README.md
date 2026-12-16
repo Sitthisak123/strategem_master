@@ -16,7 +16,7 @@ pipeline to extract and name icon templates from source screenshots.
 - OCR-only asset extraction pipeline for generating `img/<code>.png` templates.
 - No OCR manifest, override, or alias mapping in the extraction flow.
 - Hotkeys for rescanning, slot activation, default stratagems, and debug boxes.
-- Accuracy test runner for comparing old and new detection against samples.
+- Accuracy test runner for the current main detector flow.
 
 ## Project Layout
 
@@ -28,10 +28,10 @@ img/                            Runtime icon templates named by stratagem code
 src/strategems.csv              Only CSV source for stratagem metadata
 src/img/group/                  Source screenshots used by the asset pipeline
 src/utils/automation_pipeline.py OCR-only asset update/extraction pipeline
-src/utils/strategem_detection.py Shared old/new detection logic for tests
+src/utils/strategem_detection.py Shared icon detection implementation
 src/utils/screen_regions.py     Dynamic HUD crop helpers
 tools/auto_update_manager.py    Auto-update checker/manager
-.test/accuracy_test.py          Accuracy comparison runner
+.test/accuracy_test.py          Current detector accuracy runner
 .test/sample/                   Test images and samples.json
 output/pipeline.log             Runtime pipeline log
 ```
@@ -169,7 +169,7 @@ Expected codes are defined in:
 .test/sample/samples.json
 ```
 
-Run the default accuracy comparison:
+Run the current `main.py` detector against the default high-noise samples:
 
 ```powershell
 .\.venv\Scripts\python.exe .test\accuracy_test.py
@@ -181,10 +181,10 @@ Verbose output:
 .\.venv\Scripts\python.exe .test\accuracy_test.py --verbose
 ```
 
-Include default stratagems in the comparison:
+Test the labeled screenshots in `src/img/group/`:
 
 ```powershell
-.\.venv\Scripts\python.exe .test\accuracy_test.py --include-defaults --skip-first 0
+.\.venv\Scripts\python.exe .test\accuracy_test.py --group-samples
 ```
 
 Save a JSON report:
@@ -215,11 +215,13 @@ them; the manifest is written to `src/img/group/testSamples/samples.json`.
 Unconfirmed images are excluded from evaluation.
 Use the image-view selector to switch between the full screenshot and a zoomed
 crop of the detected icons with their adjacent stratagem names.
+The GUI opens in dark mode with `Icons section` selected by default. OCR scans
+show a loading indicator, and the accuracy test reports progress while it runs.
 
-The Compare & sweep tab runs old/new/hybrid detector comparisons, reports
-Micro F1, exact-sample rate, per-sample results, and false positives/negatives
-by code. Parameter sweep ranks configurations by Micro F1, then exact-sample
-rate. Reports and annotated screenshots are saved under
+The accuracy test uses only the current `main.py` detector flow and its runtime
+configuration; it does not compare detector variants or sweep parameters.
+Results include Micro F1, exact-sample rate, per-sample diagnostics, and false
+positives/negatives by code. Reports and annotated screenshots are saved under
 `output/accuracy_reports/`; the tool does not use or clear `output/debug/`.
 
 ## OCR Notes

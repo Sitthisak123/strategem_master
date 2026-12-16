@@ -8,13 +8,11 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PyQt5.QtCore import QThread, QTimer, Qt, pyqtSignal
-from PyQt5.QtGui import QPixmap
+from PyQt5.QtCore import QEvent, QThread, QTimer, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QPalette, QPixmap
 from PyQt5.QtWidgets import (
     QApplication,
-    QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QHeaderView,
@@ -25,7 +23,6 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QSpinBox,
     QSplitter,
     QTabWidget,
     QTableWidget,
@@ -40,11 +37,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from accuracy_core import (
-    DETECTOR_NAMES,
     CSV_PATH,
     TEXT_GAP_AFTER_ICON,
     TEXT_ROI_WIDTH,
-    build_sweep_configs,
+    CURRENT_DETECTION_CONFIG,
     discover_samples,
     evaluate_dataset,
     is_sample_confirmed,
@@ -52,8 +48,6 @@ from accuracy_core import (
     load_ocr_lookup,
     load_prepared_samples,
     parse_expected_codes,
-    parse_weight_triples,
-    run_sweep,
     save_confirmed_expected_codes,
     save_debug_overlay,
     save_json_report,
@@ -100,11 +94,20 @@ class AccuracyWindow(QMainWindow):
         self.current_image = None
         self.current_overlay = None
         self.icons_crop_box = None
+        self.preview_hover_target = None
+        self.preview_selected_target = None
+        self.preview_highlight = None
+        self.preview_viewports = {}
         self.ocr_suggestions = []
         self.worker = None
         self.latest_output_dir = None
+        self.activity_text = "Working"
+        self.activity_phase = 0
         self._build_ui()
         self._load_folder(NEW_SAMPLE_DIR)
+        self.activity_timer = QTimer(self)
+        self.activity_timer.setInterval(350)
+        self.activity_timer.timeout.connect(self._animate_activity)
 
     def _build_ui(self):
         root = QWidget()
@@ -120,12 +123,22 @@ class AccuracyWindow(QMainWindow):
             self.folder_combo.addItem(label, str(path))
         self.folder_combo.currentIndexChanged.connect(self._preset_changed)
         top.addWidget(self.folder_combo, 1)
-        browse_button = QPushButton("Browse...")
-        browse_button.clicked.connect(self._browse_folder)
-        top.addWidget(browse_button)
-        refresh_button = QPushButton("Refresh images")
-        refresh_button.clicked.connect(lambda: self._load_folder(self.current_folder))
-        top.addWidget(refresh_button)
+        self.browse_button = QPushButton("Browse...")
+        self.browse_button.clicked.connect(self._browse_folder)
+        top.addWidget(self.browse_button)
+        self.refresh_button = QPushButton("Refresh images")
+        self.refresh_button.clicked.connect(lambda: self._load_folder(self.current_folder))
+        top.addWidget(self.refresh_button)
+        self.activity_label = QLabel("Ready")
+        self.activity_label.setObjectName("activityLabel")
+        top.addWidget(self.activity_label)
+        self.activity_bar = QProgressBar()
+        self.activity_bar.setObjectName("activityBar")
+        self.activity_bar.setTextVisible(False)
+        self.activity_bar.setFixedWidth(125)
+        self.activity_bar.setFixedHeight(14)
+        self.activity_bar.hide()
+        top.addWidget(self.activity_bar)
         outer.addLayout(top)
 
         splitter = QSplitter(Qt.Horizontal)
@@ -145,7 +158,7 @@ class AccuracyWindow(QMainWindow):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_label_tab(), "Review OCR & labels")
-        self.tabs.addTab(self._build_test_tab(), "Compare & sweep")
+        self.tabs.addTab(self._build_test_tab(), "Accuracy test")
         splitter.addWidget(self.tabs)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 3)
@@ -162,7 +175,7 @@ class AccuracyWindow(QMainWindow):
         self.image_view_combo = QComboBox()
         self.image_view_combo.addItem("Full image", "full")
         self.image_view_combo.addItem("Icons section", "icons")
-        self.image_view_combo.currentIndexChanged.connect(self._render_image)
+        self.image_view_combo.setCurrentIndex(1)
         view_row.addWidget(self.image_view_combo)
         view_row.addStretch(1)
         layout.addLayout(view_row)
@@ -171,6 +184,7 @@ class AccuracyWindow(QMainWindow):
         self.image_label.setAlignment(Qt.AlignCenter)
         self.image_label.setMinimumSize(500, 320)
         self.image_label.setStyleSheet("QLabel { background: #20252b; color: #d7e0e8; border: 1px solid #66717d; }")
+        self.image_view_combo.currentIndexChanged.connect(self._render_image)
         layout.addWidget(self.image_label, 3)
 
         row = QHBoxLayout()
@@ -188,6 +202,8 @@ class AccuracyWindow(QMainWindow):
         self.ocr_table.verticalHeader().setVisible(False)
         self.ocr_table.horizontalHeader().setStretchLastSection(True)
         self.ocr_table.horizontalHeader().setSectionResizeMode(1, self.ocr_table.horizontalHeader().Stretch)
+        self.ocr_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self._register_preview_table(self.ocr_table, "ocr")
         self.ocr_table.setMinimumHeight(170)
         layout.addWidget(self.ocr_table, 2)
 
@@ -207,64 +223,25 @@ class AccuracyWindow(QMainWindow):
     def _build_test_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
-
-        detector_row = QHBoxLayout()
-        self.detector_checks = {}
-        for name in DETECTOR_NAMES:
-            checkbox = QCheckBox(name)
-            checkbox.setChecked(True)
-            self.detector_checks[name] = checkbox
-            detector_row.addWidget(checkbox)
-        detector_row.addStretch(1)
-        layout.addLayout(detector_row)
-
-        settings = QFormLayout()
-        self.threshold_spin = QDoubleSpinBox()
-        self.threshold_spin.setRange(0.0, 1.0)
-        self.threshold_spin.setSingleStep(0.05)
-        self.threshold_spin.setValue(0.5)
-        settings.addRow("Match threshold:", self.threshold_spin)
-        self.skip_first_spin = QSpinBox()
-        self.skip_first_spin.setRange(0, 20)
-        self.skip_first_spin.setValue(3)
-        settings.addRow("Skip first detected slots:", self.skip_first_spin)
-        self.phash_spin = QSpinBox()
-        self.phash_spin.setRange(1, 200)
-        self.phash_spin.setValue(15)
-        settings.addRow("pHash candidates:", self.phash_spin)
-        self.margin_spin = QDoubleSpinBox()
-        self.margin_spin.setRange(0.0, 1.0)
-        self.margin_spin.setSingleStep(0.005)
-        self.margin_spin.setDecimals(3)
-        self.margin_spin.setValue(0.005)
-        settings.addRow("Hybrid ambiguity margin:", self.margin_spin)
-        layout.addLayout(settings)
-        self.include_defaults_check = QCheckBox("Include default stratagems in detector output")
-        layout.addWidget(self.include_defaults_check)
-
         action_row = QHBoxLayout()
-        self.compare_button = QPushButton("Run comparison")
-        self.compare_button.clicked.connect(self._run_comparison)
-        action_row.addWidget(self.compare_button)
-        self.sweep_button = QPushButton("Run parameter sweep")
-        self.sweep_button.clicked.connect(self._run_parameter_sweep)
-        action_row.addWidget(self.sweep_button)
+        self.accuracy_button = QPushButton("Test current main detector")
+        self.accuracy_button.clicked.connect(self._run_accuracy_test)
+        action_row.addWidget(self.accuracy_button)
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self._cancel_task)
         action_row.addWidget(self.cancel_button)
         layout.addLayout(action_row)
 
-        sweep_form = QFormLayout()
-        self.sweep_thresholds_edit = QLineEdit("0.40, 0.50")
-        sweep_form.addRow("Sweep thresholds:", self.sweep_thresholds_edit)
-        self.sweep_candidates_edit = QLineEdit("15")
-        sweep_form.addRow("pHash candidates:", self.sweep_candidates_edit)
-        self.sweep_margins_edit = QLineEdit("0.005, 0.02")
-        sweep_form.addRow("Hybrid margins:", self.sweep_margins_edit)
-        self.sweep_weights_edit = QLineEdit("0.40,0.40,0.20; 0.55,0.30,0.15")
-        sweep_form.addRow("Hybrid weights (edge,gray,hash):", self.sweep_weights_edit)
-        layout.addLayout(sweep_form)
+        config = CURRENT_DETECTION_CONFIG
+        self.runtime_config_label = QLabel(
+            "Current main flow: Hybrid | "
+            f"threshold {config.match_threshold:g} | margin {config.hybrid_margin:g} | "
+            f"pHash {config.phash_candidates} | skip first {config.skip_first} | "
+            f"max results {config.max_results} | defaults excluded"
+        )
+        self.runtime_config_label.setWordWrap(True)
+        layout.addWidget(self.runtime_config_label)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
@@ -272,27 +249,21 @@ class AccuracyWindow(QMainWindow):
         layout.addWidget(self.progress)
         layout.addWidget(self.progress_label)
 
-        self.summary_label = QLabel("Run a comparison or sweep to see aggregate statistics.")
+        self.summary_label = QLabel("Run the current main detector against confirmed samples.")
         self.summary_label.setWordWrap(True)
         layout.addWidget(self.summary_label)
 
-        self.sweep_table = QTableWidget(0, 5)
-        self.sweep_table.setHorizontalHeaderLabels(["Rank", "Detector", "Micro F1", "Exact rate", "Configuration"])
-        self.sweep_table.verticalHeader().setVisible(False)
-        self.sweep_table.horizontalHeader().setStretchLastSection(True)
-        layout.addWidget(self.sweep_table, 1)
-
-        self.result_table = QTableWidget(0, 6)
-        self.result_table.setHorizontalHeaderLabels(["Detector", "Sample", "Expected", "Detected", "Exact", "F1"])
+        self.result_table = QTableWidget(0, 5)
+        self.result_table.setHorizontalHeaderLabels(["Sample", "Expected", "Detected", "Exact", "F1"])
         self.result_table.verticalHeader().setVisible(False)
         self.result_table.horizontalHeader().setStretchLastSection(True)
-        self.result_table.horizontalHeader().setSectionResizeMode(1, self.result_table.horizontalHeader().Stretch)
+        self.result_table.horizontalHeader().setSectionResizeMode(0, self.result_table.horizontalHeader().Stretch)
         self.result_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.result_table.itemSelectionChanged.connect(self._select_result)
         layout.addWidget(self.result_table, 2)
 
-        self.code_stats_table = QTableWidget(0, 4)
-        self.code_stats_table.setHorizontalHeaderLabels(["Detector", "Code (CSV name)", "False positives", "False negatives"])
+        self.code_stats_table = QTableWidget(0, 3)
+        self.code_stats_table.setHorizontalHeaderLabels(["Code (CSV name)", "False positives", "False negatives"])
         self.code_stats_table.verticalHeader().setVisible(False)
         self.code_stats_table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.code_stats_table, 1)
@@ -301,6 +272,8 @@ class AccuracyWindow(QMainWindow):
         self.diagnostic_table.setHorizontalHeaderLabels(["Slot", "Prediction", "Score", "Reason", "Top candidates"])
         self.diagnostic_table.verticalHeader().setVisible(False)
         self.diagnostic_table.horizontalHeader().setStretchLastSection(True)
+        self.diagnostic_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self._register_preview_table(self.diagnostic_table, "diagnostic")
         self.diagnostic_table.setMinimumHeight(120)
         layout.addWidget(self.diagnostic_table, 1)
         return tab
@@ -338,10 +311,6 @@ class AccuracyWindow(QMainWindow):
             self.sample_table.setItem(row, 0, QTableWidgetItem(sample.get("name", sample["image"])))
             label = "Confirmed" if is_sample_confirmed(sample) else "Needs label"
             self.sample_table.setItem(row, 1, QTableWidgetItem(label))
-        if self.current_folder == TEST_SAMPLE_DIR.resolve():
-            self.skip_first_spin.setValue(2)
-        else:
-            self.skip_first_spin.setValue(3)
         if self.samples:
             self.sample_table.selectRow(0)
         else:
@@ -371,6 +340,9 @@ class AccuracyWindow(QMainWindow):
         sample = self._selected_sample()
         if not sample:
             return
+        self.preview_hover_target = None
+        self.preview_selected_target = None
+        self.preview_highlight = None
         image_path = self.current_folder / sample["image"]
         self.current_image = self._read_image(image_path)
         self.current_overlay = None
@@ -420,6 +392,9 @@ class AccuracyWindow(QMainWindow):
             self.image_label.setText("Could not read selected image")
             self.image_label.setPixmap(QPixmap())
             return
+        image = image.copy()
+        if self.preview_highlight:
+            self._draw_preview_highlight(image, self.preview_highlight)
         if self.image_view_combo.currentData() == "icons" and self.icons_crop_box:
             left, top, right, bottom = self.icons_crop_box
             image = image[top:bottom, left:right]
@@ -432,6 +407,116 @@ class AccuracyWindow(QMainWindow):
             self.image_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
         )
         self.image_label.setPixmap(pixmap)
+
+    def _register_preview_table(self, table, source):
+        table.setMouseTracking(True)
+        table.viewport().setMouseTracking(True)
+        table.cellEntered.connect(
+            lambda row, _column, source=source: self._set_preview_hover(source, row)
+        )
+        table.itemSelectionChanged.connect(
+            lambda source=source, table=table: self._set_preview_selection(source, table)
+        )
+        table.viewport().installEventFilter(self)
+        self.preview_viewports[table.viewport()] = source
+
+    def _set_preview_hover(self, source, row):
+        self.preview_hover_target = (source, row)
+        self._refresh_preview_highlight()
+
+    def _set_preview_selection(self, source, table):
+        rows = table.selectionModel().selectedRows()
+        if rows:
+            self.preview_selected_target = (source, rows[0].row())
+        elif self.preview_selected_target and self.preview_selected_target[0] == source:
+            self.preview_selected_target = None
+        self._refresh_preview_highlight()
+
+    def _preview_item_data(self, source, row):
+        table = self.ocr_table if source == "ocr" else self.diagnostic_table
+        item = table.item(row, 0)
+        return item.data(Qt.UserRole) if item else None
+
+    def _refresh_preview_highlight(self):
+        hover_target = self.preview_hover_target
+        selected_target = self.preview_selected_target
+        if hover_target and hover_target != selected_target:
+            target, style = hover_target, "hover"
+        elif selected_target:
+            target, style = selected_target, "selected"
+        elif hover_target:
+            target, style = hover_target, "hover"
+        else:
+            target, style = None, None
+        payload = self._preview_item_data(*target) if target else None
+        if not payload:
+            self.preview_highlight = None
+        elif target[0] == "ocr":
+            name = payload.get("name") or payload.get("code") or payload.get("raw_text")
+            self.preview_highlight = {
+                "box": payload["box"],
+                "name": name,
+                "style": style,
+            }
+        else:
+            name = payload.get("predicted_name") or ""
+            self.preview_highlight = {
+                "box": payload["box"],
+                "name": name,
+                "style": style,
+            }
+        self._render_image()
+
+    def _draw_preview_highlight(self, image, highlight):
+        box = highlight["box"]
+        x, y = int(box["x"]), int(box["y"])
+        width, height = int(box["width"]), int(box["height"])
+        style = highlight.get("style")
+        selected = style == "selected"
+        hovered = style == "hover"
+        color = (255, 0, 255) if selected else highlight.get("color", (0, 230, 255))
+        thickness = 4 if selected else 2
+        icon_bounds = (x, y, x + width, y + height)
+        if hovered:
+            self._draw_dashed_rectangle(image, icon_bounds, color, thickness)
+        else:
+            cv2.rectangle(image, icon_bounds[:2], icon_bounds[2:], color, thickness)
+
+        name_width = min(TEXT_ROI_WIDTH, max(1, image.shape[1] - 1))
+        name_height = min(height, max(1, image.shape[0] - 1))
+        text_x = max(0, min(image.shape[1] - name_width - 1, x + width + TEXT_GAP_AFTER_ICON))
+        text_y = max(0, min(image.shape[0] - name_height - 1, y))
+        if name_width > 0 and name_height > 0:
+            name_bounds = (
+                text_x,
+                text_y,
+                text_x + name_width,
+                text_y + name_height,
+            )
+            if hovered:
+                self._draw_dashed_rectangle(image, name_bounds, color, thickness)
+            else:
+                cv2.rectangle(image, name_bounds[:2], name_bounds[2:], color, thickness)
+
+    @staticmethod
+    def _draw_dashed_rectangle(image, bounds, color, thickness, dash_length=9, gap_length=6):
+        left, top, right, bottom = bounds
+        for x1 in range(left, right, dash_length + gap_length):
+            x2 = min(right, x1 + dash_length)
+            cv2.line(image, (x1, top), (x2, top), color, thickness)
+            cv2.line(image, (x1, bottom), (x2, bottom), color, thickness)
+        for y1 in range(top, bottom, dash_length + gap_length):
+            y2 = min(bottom, y1 + dash_length)
+            cv2.line(image, (left, y1), (left, y2), color, thickness)
+            cv2.line(image, (right, y1), (right, y2), color, thickness)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Leave and watched in self.preview_viewports:
+            source = self.preview_viewports[watched]
+            if self.preview_hover_target and self.preview_hover_target[0] == source:
+                self.preview_hover_target = None
+                self._refresh_preview_highlight()
+        return super().eventFilter(watched, event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -452,10 +537,18 @@ class AccuracyWindow(QMainWindow):
             lookup = load_ocr_lookup(CSV_PATH)
             return suggest_codes_from_image(frame, lookup)
 
-        self._start_task(task, self._show_ocr_suggestions, "Running OCR over detected rows...")
+        self._start_task(
+            task,
+            self._show_ocr_suggestions,
+            "Scanning icon names",
+            indeterminate=True,
+        )
 
     def _show_ocr_suggestions(self, suggestions):
         self.ocr_suggestions = suggestions
+        self.preview_hover_target = None
+        self.preview_selected_target = None
+        self.preview_highlight = None
         self.ocr_table.setRowCount(0)
         for suggestion in suggestions:
             row = self.ocr_table.rowCount()
@@ -468,7 +561,18 @@ class AccuracyWindow(QMainWindow):
                 f"{suggestion['score']:.3f}",
             )
             for column, value in enumerate(values):
-                self.ocr_table.setItem(row, column, QTableWidgetItem(str(value)))
+                item = QTableWidgetItem(str(value))
+                if column == 0:
+                    item.setData(
+                        Qt.UserRole,
+                        {
+                            "box": suggestion["box"],
+                            "name": suggestion.get("name"),
+                            "code": suggestion.get("code"),
+                            "raw_text": suggestion.get("raw_text"),
+                        },
+                    )
+                self.ocr_table.setItem(row, column, item)
         codes = [row["code"] for row in suggestions if row.get("code")]
         self.expected_edit.setText(", ".join(codes))
         self.label_note.setText(
@@ -523,133 +627,49 @@ class AccuracyWindow(QMainWindow):
         self.sample_table.item(row, 0).setText(saved["name"])
         self.statusBar().showMessage(f"Confirmed expected codes saved to {self.manifest_path}")
 
-    def _selected_detectors(self):
-        selected = tuple(name for name in DETECTOR_NAMES if self.detector_checks[name].isChecked())
-        if not selected:
-            raise ValueError("Select at least one detector.")
-        return selected
-
-    def _base_config(self):
-        return {
-            "threshold": self.threshold_spin.value(),
-            "phash_candidates": self.phash_spin.value(),
-            "hybrid_margin": self.margin_spin.value(),
-        }
-
-    def _make_prepared(self, include_defaults):
+    def _make_prepared(self):
         assets = load_accuracy_assets()
         prepared, skipped = load_prepared_samples(
             self.samples,
             self.current_folder,
             assets,
-            self.skip_first_spin.value(),
-            include_defaults,
         )
         if not prepared:
             raise ValueError("No confirmed, readable samples. Review OCR and save expected codes first.")
         return assets, prepared, skipped
 
-    def _run_comparison(self):
-        try:
-            detector_names = self._selected_detectors()
-            config = self._base_config()
-            include_defaults = self.include_defaults_check.isChecked()
-        except ValueError as error:
-            QMessageBox.warning(self, "Check settings", str(error))
-            return
-
+    def _run_accuracy_test(self):
         def task(progress, cancelled):
-            assets, prepared, skipped = self._make_prepared(include_defaults)
+            assets, prepared, skipped = self._make_prepared()
             result = evaluate_dataset(
                 prepared,
-                detector_names,
                 assets,
-                config,
-                include_defaults=include_defaults,
                 progress=progress,
                 cancelled=cancelled,
             )
-            result.update({"prepared": prepared, "skipped": skipped, "include_defaults": include_defaults})
+            result.update({"prepared": prepared, "skipped": skipped})
             return result
 
-        self._start_task(task, self._show_comparison, "Comparing detectors...")
+        self._start_task(task, self._show_accuracy_result, "Testing current main detector")
 
-    def _run_parameter_sweep(self):
-        try:
-            detector_names = self._selected_detectors()
-            thresholds = self._parse_float_list(self.sweep_thresholds_edit.text(), "thresholds")
-            candidate_values = self._parse_float_list(self.sweep_candidates_edit.text(), "pHash candidates")
-            if any(value <= 0 or not value.is_integer() for value in candidate_values):
-                raise ValueError("pHash candidates must be positive whole numbers.")
-            candidates = [int(value) for value in candidate_values]
-            margins = self._parse_float_list(self.sweep_margins_edit.text(), "hybrid margins")
-            weights = parse_weight_triples(self.sweep_weights_edit.text())
-            if any(not 0 <= value <= 1 for value in thresholds):
-                raise ValueError("Thresholds must be between 0 and 1.")
-            if any(value < 0 for value in margins):
-                raise ValueError("Hybrid margins must be non-negative.")
-            configs = build_sweep_configs(detector_names, thresholds, candidates, margins, weights)
-            include_defaults = self.include_defaults_check.isChecked()
-        except ValueError as error:
-            QMessageBox.warning(self, "Invalid sweep", str(error))
-            return
-
-        def task(progress, cancelled):
-            assets, prepared, skipped = self._make_prepared(include_defaults)
-            sweep = run_sweep(
-                prepared,
-                configs,
-                assets,
-                include_defaults=include_defaults,
-                progress=progress,
-                cancelled=cancelled,
-            )
-            if sweep.get("cancelled") or not sweep.get("leaderboard"):
-                return {"cancelled": True, "leaderboard": sweep.get("leaderboard", [])}
-            best = sweep["leaderboard"][0]
-            best_config = {key: value for key, value in best["config"].items() if key != "detector"}
-            details = evaluate_dataset(
-                prepared,
-                (best["detector"],),
-                assets,
-                best_config,
-                include_defaults=include_defaults,
-                progress=progress,
-                cancelled=cancelled,
-            )
-            return {
-                "cancelled": details.get("cancelled", False),
-                "leaderboard": sweep["leaderboard"],
-                "best": best,
-                "results": details.get("results", {}),
-                "summary": details.get("summary", {}),
-                "config": best["config"],
-                "prepared": prepared,
-                "skipped": skipped,
-                "include_defaults": include_defaults,
-            }
-
-        self._start_task(task, self._show_sweep, "Sweeping detector parameters...")
-
-    def _parse_float_list(self, text, label):
-        try:
-            values = [float(value.strip()) for value in text.split(",") if value.strip()]
-        except ValueError as error:
-            raise ValueError(f"Invalid {label}: {error}")
-        if not values:
-            raise ValueError(f"Enter at least one {label} value.")
-        return values
-
-    def _start_task(self, task, success_handler, message):
+    def _start_task(self, task, success_handler, message, indeterminate=False):
         if self.worker and self.worker.isRunning():
             QMessageBox.information(self, "Task running", "Wait for the current task or cancel it first.")
             return
         self.progress.setValue(0)
         self.progress_label.setText(message)
-        self.compare_button.setEnabled(False)
-        self.sweep_button.setEnabled(False)
-        self.ocr_button.setEnabled(False)
-        self.cancel_button.setEnabled(True)
+        self.activity_text = message
+        self.activity_phase = 0
+        self.activity_label.setText(message)
+        if indeterminate:
+            self.activity_bar.setRange(0, 0)
+        else:
+            self.activity_bar.setRange(0, 100)
+        self.activity_bar.setValue(0)
+        self.activity_bar.show()
+        if indeterminate:
+            self.activity_timer.start()
+        self._set_busy(True)
         worker = TaskWorker(task)
         self.worker = worker
         worker.progress.connect(self._update_progress)
@@ -660,6 +680,13 @@ class AccuracyWindow(QMainWindow):
     def _update_progress(self, current, total, description):
         self.progress.setValue(int(100 * current / max(1, total)))
         self.progress_label.setText(f"{current}/{total}: {description}")
+        self.activity_bar.setRange(0, max(1, total))
+        self.activity_bar.setValue(current)
+        self.activity_label.setText(description)
+
+    def _animate_activity(self):
+        self.activity_phase = (self.activity_phase + 1) % 4
+        self.activity_label.setText(self.activity_text + "." * self.activity_phase)
 
     def _task_succeeded(self, result, handler):
         self._set_busy(False)
@@ -674,18 +701,31 @@ class AccuracyWindow(QMainWindow):
     def _task_failed(self, message):
         self._set_busy(False)
         self.progress_label.setText("Failed")
+        self.activity_label.setText("Failed")
         QMessageBox.critical(self, "Accuracy test error", message)
 
     def _set_busy(self, busy):
-        self.compare_button.setEnabled(not busy)
-        self.sweep_button.setEnabled(not busy)
+        self.accuracy_button.setEnabled(not busy)
         self.ocr_button.setEnabled(not busy)
         self.cancel_button.setEnabled(busy)
+        self.sample_table.setEnabled(not busy)
+        self.folder_combo.setEnabled(not busy)
+        self.browse_button.setEnabled(not busy)
+        self.refresh_button.setEnabled(not busy)
+        self.use_ocr_button.setEnabled(not busy)
+        self.save_labels_button.setEnabled(not busy)
+        if busy:
+            return
+        self.activity_timer.stop()
+        self.activity_bar.hide()
+        self.activity_bar.setRange(0, 100)
+        self.activity_label.setText("Ready")
 
     def _cancel_task(self):
         if self.worker:
             self.worker.cancel()
             self.progress_label.setText("Cancelling after current image...")
+            self.activity_label.setText("Cancelling...")
 
     def _create_report_dir(self):
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -694,113 +734,75 @@ class AccuracyWindow(QMainWindow):
         self.latest_output_dir = output_dir
         return output_dir
 
-    def _save_run_outputs(self, payload, result_map, label):
+    def _save_run_outputs(self, payload, results):
         output_dir = self._create_report_dir()
-        save_json_report(output_dir / f"{label}.json", payload)
-        for detector, sample_results in result_map.items():
-            for index, result in enumerate(sample_results, start=1):
-                image_path = Path(result["image"])
-                frame = self._read_image(image_path)
-                if frame is None:
-                    continue
-                overlay_path = output_dir / f"{index:03d}_{image_path.stem}_{detector}.png"
-                save_debug_overlay(
-                    overlay_path,
-                    frame,
-                    result["diagnostics"],
-                    result["expected_codes"],
-                )
+        save_json_report(output_dir / "accuracy.json", payload)
+        for index, result in enumerate(results, start=1):
+            image_path = Path(result["image"])
+            frame = self._read_image(image_path)
+            if frame is None:
+                continue
+            overlay_path = output_dir / f"{index:03d}_{image_path.stem}_current.png"
+            save_debug_overlay(
+                overlay_path,
+                frame,
+                result["diagnostics"],
+                result["expected_codes"],
+            )
         self.statusBar().showMessage(f"Report and overlays saved in {output_dir}")
 
-    def _show_comparison(self, result):
-        self._display_results(result.get("results", {}), result.get("summary", {}))
+    def _show_accuracy_result(self, result):
+        results = result.get("results", [])
+        summary = result.get("summary", {})
+        self._display_results(results, summary)
         payload = {key: value for key, value in result.items() if key != "prepared"}
-        self._save_run_outputs(payload, result.get("results", {}), "comparison")
+        self._save_run_outputs(payload, results)
         skipped = result.get("skipped", [])
         if skipped:
             self.progress_label.setText(f"Finished. Skipped unconfirmed/unreadable samples: {len(skipped)}")
         else:
-            self.progress_label.setText("Comparison complete")
+            self.progress_label.setText("Accuracy test complete")
 
-    def _show_sweep(self, result):
-        leaderboard = result.get("leaderboard", [])
-        self.sweep_table.setRowCount(0)
-        for rank, entry in enumerate(leaderboard, start=1):
-            row = self.sweep_table.rowCount()
-            self.sweep_table.insertRow(row)
-            values = (
-                rank,
-                entry["detector"],
-                f"{entry['summary']['micro_f1']:.3f}",
-                f"{entry['summary']['exact_rate']:.3f}",
-                str(entry["config"]),
-            )
-            for column, value in enumerate(values):
-                self.sweep_table.setItem(row, column, QTableWidgetItem(str(value)))
-        self._display_results(result.get("results", {}), result.get("summary", {}))
-        best = result.get("best", {})
-        self.summary_label.setText(
-            "Sweep ranking: highest Micro F1, then exact-sample rate.\n"
-            f"Best: {best.get('detector', 'n/a')} | {best.get('config', {})} | "
-            f"Micro F1={best.get('summary', {}).get('micro_f1', 0):.3f} | "
-            f"Exact rate={best.get('summary', {}).get('exact_rate', 0):.3f}"
-        )
-        compact = {
-            "ranking_rule": ["micro_f1 descending", "exact_rate descending"],
-            "leaderboard": leaderboard,
-            "best_details": result.get("results", {}),
-            "skipped": result.get("skipped", []),
-        }
-        self._save_run_outputs(compact, result.get("results", {}), "sweep")
-        self.progress_label.setText(f"Sweep complete: {len(leaderboard)} configuration(s)")
-
-    def _display_results(self, results, summaries):
+    def _display_results(self, results, summary):
         self.result_table.setRowCount(0)
         self.code_stats_table.setRowCount(0)
         self.diagnostic_table.setRowCount(0)
-        for detector, sample_results in results.items():
-            for result in sample_results:
-                row = self.result_table.rowCount()
-                self.result_table.insertRow(row)
-                metrics = result["metrics"]
-                values = (
-                    detector,
-                    result["name"],
-                    ", ".join(result["expected_codes"]),
-                    ", ".join(result["actual_codes"]),
-                    "Yes" if metrics["exact"] else "No",
-                    f"{metrics['f1']:.3f}",
-                )
-                for column, value in enumerate(values):
-                    item = QTableWidgetItem(str(value))
-                    if column == 0:
-                        item.setData(Qt.UserRole, result)
-                    self.result_table.setItem(row, column, item)
+        for result in results:
+            row = self.result_table.rowCount()
+            self.result_table.insertRow(row)
+            metrics = result["metrics"]
+            values = (
+                result["name"],
+                ", ".join(result["expected_codes"]),
+                ", ".join(result["actual_codes"]),
+                "Yes" if metrics["exact"] else "No",
+                f"{metrics['f1']:.3f}",
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if column == 0:
+                    item.setData(Qt.UserRole, result)
+                self.result_table.setItem(row, column, item)
 
         names = self._code_names()
-        for detector, summary in summaries.items():
-            all_codes = set(summary.get("false_positives", {})) | set(summary.get("false_negatives", {}))
-            for code in sorted(all_codes):
-                row = self.code_stats_table.rowCount()
-                self.code_stats_table.insertRow(row)
-                values = (
-                    detector,
-                    f"{code} ({names.get(code, 'unknown')})",
-                    summary.get("false_positives", {}).get(code, 0),
-                    summary.get("false_negatives", {}).get(code, 0),
-                )
-                for column, value in enumerate(values):
-                    self.code_stats_table.setItem(row, column, QTableWidgetItem(str(value)))
+        all_codes = set(summary.get("false_positives", {})) | set(summary.get("false_negatives", {}))
+        for code in sorted(all_codes):
+            row = self.code_stats_table.rowCount()
+            self.code_stats_table.insertRow(row)
+            values = (
+                f"{code} ({names.get(code, 'unknown')})",
+                summary.get("false_positives", {}).get(code, 0),
+                summary.get("false_negatives", {}).get(code, 0),
+            )
+            for column, value in enumerate(values):
+                self.code_stats_table.setItem(row, column, QTableWidgetItem(str(value)))
 
-        lines = []
-        for detector, summary in summaries.items():
-            lines.append(
-                f"{detector}: Micro F1 {summary['micro_f1']:.3f} | "
+        if summary:
+            self.summary_label.setText(
+                f"Current main flow: Micro F1 {summary['micro_f1']:.3f} | "
                 f"precision {summary['micro_precision']:.3f} | recall {summary['micro_recall']:.3f} | "
                 f"exact {summary['exact']}/{summary['sample_count']} ({summary['exact_rate']:.1%})"
             )
-        if lines:
-            self.summary_label.setText("\n".join(lines))
 
     def _code_names(self):
         try:
@@ -826,6 +828,9 @@ class AccuracyWindow(QMainWindow):
         self.current_image = frame
         self.icons_crop_box = self._find_icons_crop_box(frame)
         self.current_overlay = frame.copy()
+        self.preview_hover_target = None
+        self.preview_selected_target = None
+        self.preview_highlight = None
         expected_codes = set(result.get("expected_codes", []))
         self.diagnostic_table.setRowCount(0)
         diagnostics = result.get("diagnostics", [])
@@ -838,6 +843,15 @@ class AccuracyWindow(QMainWindow):
             else:
                 color = (0, 200, 0) if predicted in expected_codes else (0, 0, 255)
             cv2.rectangle(self.current_overlay, (x, y), (x + box["width"], y + box["height"]), color, 2)
+            self._draw_preview_highlight(
+                self.current_overlay,
+                {
+                    "box": box,
+                    "name": diagnostic.get("predicted_name") or "",
+                    "style": "result",
+                    "color": color,
+                },
+            )
             label = predicted or diagnostic.get("reason", "unmatched")
             cv2.putText(self.current_overlay, f"{diagnostic['slot']}: {label}", (x, max(18, y - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
             row = self.diagnostic_table.rowCount()
@@ -854,16 +868,100 @@ class AccuracyWindow(QMainWindow):
                 candidates,
             )
             for column, value in enumerate(values):
-                self.diagnostic_table.setItem(row, column, QTableWidgetItem(str(value)))
+                item = QTableWidgetItem(str(value))
+                if column == 0:
+                    item.setData(
+                        Qt.UserRole,
+                        {
+                            "box": box,
+                            "predicted_name": diagnostic.get("predicted_name"),
+                        },
+                    )
+                self.diagnostic_table.setItem(row, column, item)
         self._render_image()
         self.tabs.setCurrentIndex(0)
 
 
 def main():
     app = QApplication(sys.argv)
+    apply_dark_theme(app)
     window = AccuracyWindow()
     window.show()
     return app.exec_()
+
+
+def apply_dark_theme(app):
+    app.setStyle("Fusion")
+    palette = QPalette()
+    palette.setColor(QPalette.Window, QColor("#191d23"))
+    palette.setColor(QPalette.WindowText, QColor("#e5eaf0"))
+    palette.setColor(QPalette.Base, QColor("#12161b"))
+    palette.setColor(QPalette.AlternateBase, QColor("#20262e"))
+    palette.setColor(QPalette.ToolTipBase, QColor("#242b33"))
+    palette.setColor(QPalette.ToolTipText, QColor("#f2f5f8"))
+    palette.setColor(QPalette.Text, QColor("#e5eaf0"))
+    palette.setColor(QPalette.Button, QColor("#2a323d"))
+    palette.setColor(QPalette.ButtonText, QColor("#edf1f5"))
+    palette.setColor(QPalette.BrightText, QColor("#ffffff"))
+    palette.setColor(QPalette.Link, QColor("#71c9b5"))
+    palette.setColor(QPalette.Highlight, QColor("#3d8878"))
+    palette.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    app.setPalette(palette)
+    app.setStyleSheet(
+        """
+        QWidget {
+            background-color: #191d23;
+            color: #e5eaf0;
+            font-family: "Segoe UI";
+            font-size: 10pt;
+        }
+        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTableWidget {
+            background-color: #12161b;
+            border: 1px solid #39434f;
+            border-radius: 4px;
+            padding: 4px;
+            selection-background-color: #3d8878;
+        }
+        QTableWidget { alternate-background-color: #20262e; gridline-color: #303944; }
+        QHeaderView::section {
+            background-color: #252d37;
+            color: #dce4ec;
+            border: 0;
+            border-bottom: 1px solid #46515e;
+            padding: 6px;
+        }
+        QPushButton {
+            background-color: #2a323d;
+            border: 1px solid #46515e;
+            border-radius: 5px;
+            padding: 6px 10px;
+        }
+        QPushButton:hover { background-color: #354250; border-color: #71c9b5; }
+        QPushButton:pressed { background-color: #202830; }
+        QPushButton:disabled { color: #7f8994; background-color: #20252b; }
+        QTabWidget::pane { border: 1px solid #39434f; top: -1px; }
+        QTabBar::tab {
+            background-color: #20262e;
+            border: 1px solid #39434f;
+            padding: 7px 12px;
+            margin-right: 2px;
+        }
+        QTabBar::tab:selected { background-color: #303b46; border-bottom-color: #71c9b5; }
+        QProgressBar {
+            background-color: #12161b;
+            border: 1px solid #39434f;
+            border-radius: 4px;
+            text-align: center;
+        }
+        QProgressBar::chunk { background-color: #49a991; border-radius: 3px; }
+        QLabel#activityLabel { color: #8cdbc9; font-weight: bold; min-width: 120px; }
+        QCheckBox { spacing: 7px; }
+        QScrollBar:vertical { background: #171b21; width: 12px; margin: 0; }
+        QScrollBar::handle:vertical { background: #46515e; min-height: 24px; border-radius: 5px; }
+        QScrollBar:horizontal { background: #171b21; height: 12px; margin: 0; }
+        QScrollBar::handle:horizontal { background: #46515e; min-width: 24px; border-radius: 5px; }
+        """
+    )
 
 
 if __name__ == "__main__":

@@ -1,7 +1,5 @@
 import csv
-import itertools
 import json
-import math
 import sys
 from collections import Counter
 from pathlib import Path
@@ -20,11 +18,9 @@ from src.utils.automation_pipeline import (
     build_strategem_lookup,
     find_strategem_by_ocr,
 )
+from src.utils.current_detection import CURRENT_DETECTION_CONFIG, detect_current_flow
 from src.utils.strategem_detection import (
     detect_icon_boxes_new,
-    detect_strategems_hybrid,
-    detect_strategems_new,
-    detect_strategems_old,
     get_hud_region,
     is_default_strategem,
     load_detection_assets,
@@ -33,8 +29,6 @@ from src.utils.strategem_detection import (
 
 CSV_PATH = PROJECT_ROOT / "src" / "strategems.csv"
 TEMPLATE_DIR = PROJECT_ROOT / "img"
-MAX_SWEEP_CONFIGS = 300
-DETECTOR_NAMES = ("old", "new", "hybrid")
 
 
 def load_accuracy_assets():
@@ -98,16 +92,19 @@ def compare_codes(expected, actual):
     }
 
 
-def expected_codes_for_sample(sample, assets, skip_first, include_defaults):
+def expected_codes_for_sample(sample, assets):
     expected = normalize_codes(sample.get("expected_codes", []))
-    if sample.get("apply_skip_first_to_expected", False):
-        expected = expected[skip_first:] if len(expected) > skip_first else []
-    if not include_defaults:
+    skip_first = CURRENT_DETECTION_CONFIG.skip_first
+    expected = expected[skip_first:] if len(expected) > skip_first else []
+    if not CURRENT_DETECTION_CONFIG.include_defaults:
         expected = [
             code for code in expected
             if code not in assets.strategems_by_code
             or not is_default_strategem(assets.strategems_by_code[code])
         ]
+    max_results = CURRENT_DETECTION_CONFIG.max_results
+    if max_results > 0:
+        expected = expected[-max_results:]
     return expected
 
 
@@ -197,7 +194,7 @@ def is_sample_confirmed(sample):
     return bool(normalize_codes(sample.get("expected_codes", [])))
 
 
-def load_prepared_samples(samples, sample_dir, assets, skip_first, include_defaults):
+def load_prepared_samples(samples, sample_dir, assets):
     prepared = []
     skipped = []
     for sample in samples:
@@ -213,77 +210,30 @@ def load_prepared_samples(samples, sample_dir, assets, skip_first, include_defau
         if frame is None:
             skipped.append(f"Unreadable: {image_path}")
             continue
-        local_skip_first = int(sample.get("skip_first", skip_first))
         prepared.append({
             "sample": sample,
             "image_path": image_path,
             "frame": frame,
-            "expected": expected_codes_for_sample(
-                sample,
-                assets,
-                local_skip_first,
-                include_defaults,
-            ),
-            "skip_first": local_skip_first,
+            "expected": expected_codes_for_sample(sample, assets),
         })
     return prepared, skipped
 
 
-def run_detector_with_diagnostics(
-    detector_name,
-    frame,
-    assets,
-    threshold=0.4,
-    skip_first=2,
-    include_defaults=False,
-    max_results=None,
-    phash_candidates=15,
-    hybrid_margin=0.02,
-    hybrid_weights=(0.4, 0.4, 0.2),
-):
-    common = {
-        "screenshot": frame,
-        "assets": assets,
-        "match_threshold": threshold,
-        "include_defaults": include_defaults,
-        "max_results": max_results,
-        "skip_first": skip_first,
-        "verbose": False,
-        "return_diagnostics": True,
-        "debug_dir": None,
-    }
-    if detector_name == "old":
-        result, diagnostics = detect_strategems_old(**common)
-    elif detector_name == "new":
-        result, diagnostics = detect_strategems_new(
-            **common,
-            phash_candidates=phash_candidates,
-        )
-    elif detector_name == "hybrid":
-        result, diagnostics = detect_strategems_hybrid(
-            **common,
-            phash_candidates=phash_candidates,
-            hybrid_margin=hybrid_margin,
-            hybrid_weights=hybrid_weights,
-        )
-    else:
-        raise ValueError(f"Unknown detector: {detector_name}")
-    return result, diagnostics
+def run_detector_with_diagnostics(frame, assets):
+    return detect_current_flow(
+        frame,
+        assets,
+        return_diagnostics=True,
+        debug_dir=None,
+        verbose=False,
+    )
 
 
-def evaluate_sample(prepared_sample, detector_name, assets, config, include_defaults=False):
+def evaluate_sample(prepared_sample, assets):
     expected = prepared_sample["expected"]
     matches, diagnostics = run_detector_with_diagnostics(
-        detector_name,
         prepared_sample["frame"],
         assets,
-        threshold=config["threshold"],
-        skip_first=prepared_sample["skip_first"],
-        include_defaults=include_defaults,
-        max_results=None,
-        phash_candidates=config.get("phash_candidates", 15),
-        hybrid_margin=config.get("hybrid_margin", 0.02),
-        hybrid_weights=config.get("hybrid_weights", (0.4, 0.4, 0.2)),
     )
     actual = [entry["code"] for entry in matches]
     metrics = compare_codes(expected, actual)
@@ -328,119 +278,23 @@ def summarize_samples(sample_results):
     }
 
 
-def evaluate_dataset(prepared_samples, detector_names, assets, config, include_defaults=False, progress=None, cancelled=None):
-    results = {name: [] for name in detector_names}
-    total = max(1, len(prepared_samples) * len(detector_names))
+def evaluate_dataset(prepared_samples, assets, progress=None, cancelled=None):
+    results = []
+    total = max(1, len(prepared_samples))
     complete = 0
     for prepared_sample in prepared_samples:
-        for detector_name in detector_names:
-            if cancelled and cancelled():
-                return {"cancelled": True, "results": results, "summary": {}}
-            results[detector_name].append(
-                evaluate_sample(prepared_sample, detector_name, assets, config, include_defaults)
-            )
-            complete += 1
-            if progress:
-                progress(complete, total, f"{detector_name}: {prepared_sample['image_path'].name}")
+        if cancelled and cancelled():
+            return {"cancelled": True, "results": results, "summary": {}}
+        results.append(evaluate_sample(prepared_sample, assets))
+        complete += 1
+        if progress:
+            progress(complete, total, prepared_sample["image_path"].name)
     return {
         "cancelled": False,
         "results": results,
-        "summary": {name: summarize_samples(rows) for name, rows in results.items()},
-        "config": dict(config),
+        "summary": summarize_samples(results),
+        "config": dict(vars(CURRENT_DETECTION_CONFIG)),
     }
-
-
-def _float_values(text, field_name):
-    values = [float(value.strip()) for value in text.split(",") if value.strip()]
-    if not values:
-        raise ValueError(f"Enter at least one value for {field_name}.")
-    return values
-
-
-def parse_weight_triples(text):
-    triples = []
-    for item in text.split(";"):
-        if not item.strip():
-            continue
-        values = tuple(float(value.strip()) for value in item.split(","))
-        if len(values) != 3 or any(value < 0 for value in values):
-            raise ValueError("Each weight preset must contain three non-negative values.")
-        if not math.isclose(sum(values), 1.0, abs_tol=1e-6):
-            raise ValueError("Each hybrid weight preset must sum to 1.0.")
-        triples.append(values)
-    if not triples:
-        raise ValueError("Enter at least one hybrid weight preset.")
-    return triples
-
-
-def build_sweep_configs(detector_names, thresholds, phash_candidates, margins, weight_triples):
-    configs = []
-    for detector_name in detector_names:
-        if detector_name == "old":
-            configs.extend(
-                {"detector": detector_name, "threshold": threshold}
-                for threshold in thresholds
-            )
-        elif detector_name == "new":
-            configs.extend(
-                {"detector": detector_name, "threshold": threshold, "phash_candidates": count}
-                for threshold, count in itertools.product(thresholds, phash_candidates)
-            )
-        else:
-            configs.extend(
-                {
-                    "detector": detector_name,
-                    "threshold": threshold,
-                    "phash_candidates": count,
-                    "hybrid_margin": margin,
-                    "hybrid_weights": weights,
-                }
-                for threshold, count, margin, weights in itertools.product(
-                    thresholds,
-                    phash_candidates,
-                    margins,
-                    weight_triples,
-                )
-            )
-    if len(configs) > MAX_SWEEP_CONFIGS:
-        raise ValueError(
-            f"Sweep creates {len(configs)} configurations; limit is {MAX_SWEEP_CONFIGS}. "
-            "Narrow the values or select fewer detectors."
-        )
-    return configs
-
-
-def run_sweep(prepared_samples, configs, assets, include_defaults=False, progress=None, cancelled=None):
-    leaderboard = []
-    total_work = max(1, len(configs) * len(prepared_samples))
-    complete = 0
-    for config in configs:
-        detector_name = config["detector"]
-        detector_config = {key: value for key, value in config.items() if key != "detector"}
-        sample_results = []
-        for prepared_sample in prepared_samples:
-            if cancelled and cancelled():
-                return {"cancelled": True, "leaderboard": leaderboard}
-            sample_results.append(
-                evaluate_sample(prepared_sample, detector_name, assets, detector_config, include_defaults)
-            )
-            complete += 1
-            if progress:
-                progress(complete, total_work, f"{detector_name} {config}")
-        summary = summarize_samples(sample_results)
-        leaderboard.append({
-            "detector": detector_name,
-            "config": config,
-            "summary": summary,
-        })
-    leaderboard.sort(
-        key=lambda row: (
-            row["summary"]["micro_f1"],
-            row["summary"]["exact_rate"],
-        ),
-        reverse=True,
-    )
-    return {"cancelled": False, "leaderboard": leaderboard}
 
 
 def json_safe(value):

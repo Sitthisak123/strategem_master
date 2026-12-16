@@ -14,11 +14,14 @@ import requests
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 root_dir = os.path.abspath(os.path.join(current_dir, "..", ".."))
-if root_dir not in sys.path:
-    sys.path.insert(0, root_dir)
+for path in (current_dir, root_dir):
+    if path not in sys.path:
+        sys.path.insert(0, path)
 
-from bs4 import BeautifulSoup
-from wiki_browser_fallback import fetch_strategems_via_browser
+from wiki_browser_fallback import (
+    extract_strategem_entries_from_html,
+    fetch_strategems_via_browser,
+)
 from src.utils.screen_regions import get_hud_region
 from src.utils.strategem_detection import detect_icon_boxes_new
 
@@ -103,13 +106,30 @@ def get_display_name(entry):
 
 def prepare_strategem_entry(entry):
     original_name = get_original_name(entry)
-    display_name = make_display_name(original_name) or original_name
+    if entry.get("OriginalName"):
+        display_name = (entry.get("Name") or make_display_name(original_name) or original_name).strip()
+    else:
+        display_name = make_display_name(original_name) or original_name
     return {
         "Index": entry.get("Index", ""),
+        "Category": entry.get("Category", ""),
         "OriginalName": original_name,
         "Name": display_name,
         "Code": entry.get("Code", ""),
     }
+
+
+def make_strategem_display_names_unique(entries):
+    name_counts = {}
+    for entry in entries:
+        key = normalize_key(entry["Name"])
+        name_counts[key] = name_counts.get(key, 0) + 1
+
+    for entry in entries:
+        if name_counts[normalize_key(entry["Name"])] > 1:
+            entry["Name"] = f"{entry['Name']} ({entry['Code']})"
+
+    return entries
 
 
 def iter_name_match_values(entry):
@@ -135,6 +155,52 @@ def build_strategem_lookup(entries):
 
 def unique_strategems_by_code(all_strategems):
     return {info["Code"]: info for info in all_strategems.values()}
+
+
+MISSION_STRATEGEM_NAMES = {
+    "aquifer drill",
+    "activate e711 extraction drill",
+    "cargo container",
+    "call in super destroyer",
+    "dark fluid vessel",
+    "eagle rearm",
+    "hellbomb",
+    "hive breaker drill",
+    "nux223 hellbomb",
+    "orbital illumination flare",
+    "portable comms relay",
+    "prospecting drill",
+    "reinforce",
+    "reinforcement pods",
+    "resupply",
+    "seaf artillery",
+    "seismic probe",
+    "sos beacon",
+    "sssd delivery",
+    "super earth flag",
+    "tactical video camera",
+    "tectonic drill",
+    "upload data",
+}
+MISSION_STRATEGEM_KEYS = {re.sub(r"[^a-z0-9]+", "", name.casefold()) for name in MISSION_STRATEGEM_NAMES}
+
+
+def normalize_strategem_name(value):
+    return re.sub(r"[^a-z0-9]+", "", str(value).casefold())
+
+
+def is_mission_strategem_entry(entry):
+    category = (entry.get("Category") or "").strip()
+    if "mission" in category.casefold() and "stratagem" in category.casefold():
+        return True
+    if category:
+        return False
+
+    for field_name in ("OriginalName", "Name"):
+        name = (entry.get(field_name) or "").strip()
+        if normalize_strategem_name(name) in MISSION_STRATEGEM_KEYS:
+            return True
+    return False
 
 
 def preprocess_ocr_variants(img, fast_only=False):
@@ -366,9 +432,14 @@ def setup_environment(logger):
 
 def save_strategem_csv(logger, extracted_data, source_label="wiki"):
     """Persist extracted strategem data and return the lookup dict used by OCR."""
-    prepared_data = [prepare_strategem_entry(entry) for entry in extracted_data]
+    prepared_data = make_strategem_display_names_unique(
+        [prepare_strategem_entry(entry) for entry in extracted_data]
+    )
     with open(CSV_PATH, "w", newline="", encoding="utf-8") as file_obj:
-        writer = csv.DictWriter(file_obj, fieldnames=["Index", "OriginalName", "Name", "Code"])
+        writer = csv.DictWriter(
+            file_obj,
+            fieldnames=["Index", "Category", "OriginalName", "Name", "Code"],
+        )
         writer.writeheader()
         writer.writerows(prepared_data)
 
@@ -399,7 +470,6 @@ def fetch_strategem_data_via_browser(logger, reason):
 def fetch_strategem_data(logger):
     """Scrape data from the wiki with retry logic and a browser fallback."""
     logger.info(f"Fetching data from {WIKI_URL}...")
-    direction_map = {"LEFT": "1", "UP": "2", "RIGHT": "3", "DOWN": "4"}
 
     max_retries = 3
     retry_count = 0
@@ -412,63 +482,13 @@ def fetch_strategem_data(logger):
                 timeout=20,
             )
             response.raise_for_status()
-            soup = BeautifulSoup(response.text, "html.parser")
-            tables = soup.find_all("table", class_="wikitable")
-
-            if not tables:
-                logger.error("[!] Critical Error: No tables with class 'wikitable' found on the page.")
-                logger.error("    The website HTML may have changed or the response may be a challenge page.")
+            try:
+                extracted_data = extract_strategem_entries_from_html(response.text)
+            except RuntimeError as error:
+                logger.warning(f"[!] Requests could not parse wiki stratagem data: {error}")
                 return fetch_strategem_data_via_browser(
                     logger,
-                    "no wiki tables were found in the requests response",
-                )
-
-            extracted_data = []
-            global_index = 1
-            for table in tables:
-                for row in table.find_all("tr"):
-                    cells = row.find_all(["td", "th"])
-                    if len(cells) < 2:
-                        continue
-
-                    code_cell = None
-                    name_cell = None
-                    for index, cell in enumerate(cells):
-                        if cell.find("span", class_="Stratagemcodeicon"):
-                            code_cell = cell
-                            if index > 0:
-                                name_cell = cells[index - 1]
-                            break
-
-                    if not code_cell or not name_cell:
-                        continue
-
-                    name = name_cell.get_text(strip=True)
-                    arrow_imgs = code_cell.find_all("img")
-                    if (
-                        not name
-                        or not arrow_imgs
-                        or len(name) > 40
-                        or any(token in name for token in ["Cooldown", "Cost", "Uses"])
-                    ):
-                        continue
-
-                    code = "".join(
-                        [
-                            direction_map[re.search(r"Arrow\s(\w+)", img.get("alt", ""), re.I).group(1).upper()]
-                            for img in arrow_imgs
-                            if re.search(r"Arrow\s(\w+)", img.get("alt", ""), re.I)
-                        ]
-                    )
-                    if name and code:
-                        extracted_data.append({"Index": global_index, "Name": name, "Code": code})
-                        global_index += 1
-
-            if not extracted_data:
-                logger.warning("[!] Warning: Requests returned tables but no strategem entries were parsed.")
-                return fetch_strategem_data_via_browser(
-                    logger,
-                    "requests parsing produced zero strategem entries",
+                    str(error),
                 )
 
             return save_strategem_csv(logger, extracted_data, "requests")
@@ -642,20 +662,39 @@ def extract_and_save_icons(logger, all_strategems):
     logger.info(f"  [OK] Saved {icons_saved_count} new icon(s), replaced {icons_replaced_count} icon(s).")
 
     logger.info("\n\n=== Processing Complete ===")
-    all_codes = set(unique_strategems.keys())
+    main_unique_strategems = {
+        code: info for code, info in unique_strategems.items() if not is_mission_strategem_entry(info)
+    }
+    mission_unique_strategems = {
+        code: info for code, info in unique_strategems.items() if is_mission_strategem_entry(info)
+    }
+
+    all_codes = set(main_unique_strategems.keys())
     missing_codes = all_codes - saved_codes
+    mission_missing_codes = set(mission_unique_strategems.keys()) - saved_codes
+
     logger.info(f"Icon extraction summary: Found {len(saved_codes)}/{len(all_codes)} unique icons.")
 
-    if missing_codes:
-        logger.warning(f"Found {len(missing_codes)} missing icons. Writing details to 'missing_icons.log'.")
+    if missing_codes or mission_missing_codes:
+        logger.warning(
+            f"Found {len(missing_codes)} standard missing icons and {len(mission_missing_codes)} mission missing icons. "
+            "Writing details to 'missing_icons.log'."
+        )
         with open("missing_icons.log", "w", encoding="utf-8") as file_obj:
             file_obj.write("Strategems with missing icons:\n===============================\n")
-            code_to_name_map = {code: info["Name"] for code, info in unique_strategems.items()}
+            code_to_name_map = {code: info["Name"] for code, info in main_unique_strategems.items()}
             for code in sorted(missing_codes):
                 name = code_to_name_map.get(code, "Unknown Name")
                 file_obj.write(f"  - Name: {name}, Code: {code}\n")
+
+            if mission_missing_codes:
+                file_obj.write("\nMission strategems with missing icons:\n===================================\n")
+                mission_code_to_name_map = {code: info["Name"] for code, info in mission_unique_strategems.items()}
+                for code in sorted(mission_missing_codes):
+                    name = mission_code_to_name_map.get(code, "Unknown Name")
+                    file_obj.write(f"  - Name: {name}, Code: {code}\n")
     else:
-        logger.info("[OK] All strategem icons were found and saved successfully.")
+        logger.info("[OK] All standard and mission strategem icons were found and saved successfully.")
 
 
 def main_pipeline():

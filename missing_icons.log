@@ -1,10 +1,16 @@
 Strategems with missing icons:
 ===============================
+  - Name: Incinerator FRV, Code: 1431422
+  - Name: Eagle Fly By, Code: 244224422
+  - Name: Orbital Confetti, Code: 344224422
+  - Name: Shield Piercer, Code: 421342
+  - Name: Stone Burner, Code: 43244
+
+Mission strategems with missing icons:
+===================================
   - Name: Aquifer Drill, Code: 11124344
   - Name: Hive Breaker Drill, Code: 124344
   - Name: Reinforcement Pods, Code: 13222
-  - Name: Supply FRV, Code: 1411423
-  - Name: Incinerator FRV, Code: 1431422
   - Name: Dark Fluid Vessel, Code: 213422
   - Name: Seismic Probe, Code: 221344
   - Name: Portable Comms Relay, Code: 2244114
@@ -20,4 +26,6 @@ Strategems with missing icons:
   - Name: Activate E-711 Extraction Drill, Code: 441144
   - Name: Prospecting Drill, Code: 441344
   - Name: Resupply, Code: 4423
-  - Name: SSSD Delivery, Code: 4444422
+  - Name: SSSD Delivery (4444422), Code: 4444422
+  - Name: SSSD Delivery (44422), Code: 44422
+  - Name: Upload Data, Code: 13222
