@@ -24,7 +24,7 @@ from accuracy_core import (
 )
 
 
-DEFAULT_MANIFEST = PROJECT_ROOT / ".test" / "sample" / "samples.json"
+DEFAULT_MANIFEST = PROJECT_ROOT / ".test" / "samples" / "samples.json"
 GROUP_SAMPLE_DIR = PROJECT_ROOT / "src" / "img" / "group"
 GROUP_MANIFEST = GROUP_SAMPLE_DIR / "icon_detection_samples.json"
 

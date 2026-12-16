@@ -32,7 +32,7 @@ src/utils/strategem_detection.py Shared icon detection implementation
 src/utils/screen_regions.py     Dynamic HUD crop helpers
 tools/auto_update_manager.py    Auto-update checker/manager
 .test/accuracy_test.py          Current detector accuracy runner
-.test/sample/                   Test images and samples.json
+.test/samples/                  Test images and samples.json
 output/pipeline.log             Runtime pipeline log
 ```
 
@@ -160,13 +160,13 @@ filtered out of normal detected slots.
 Keep test samples in:
 
 ```text
-.test/sample/
+.test/samples/
 ```
 
 Expected codes are defined in:
 
 ```text
-.test/sample/samples.json
+.test/samples/samples.json
 ```
 
 Run the current `main.py` detector against the default high-noise samples:
@@ -207,11 +207,11 @@ Launch the standalone labeling and evaluation window without starting the overla
 .\.venv\Scripts\python.exe .test\accuracy_gui.py
 ```
 
-The default dataset is `src/img/group/testSamples/`. Add PNG/JPG screenshots
+The default dataset is `.test/samples/`. Add PNG/JPG screenshots
 there; the tool discovers them automatically. Select an image, run OCR to get
 code proposals, then review the detected text and edit the complete ordered
 expected-code sequence. Labels are only saved after you explicitly confirm
-them; the manifest is written to `src/img/group/testSamples/samples.json`.
+them; the manifest is written to `.test/samples/samples.json`.
 Unconfirmed images are excluded from evaluation.
 Use the image-view selector to switch between the full screenshot and a zoomed
 crop of the detected icons with their adjacent stratagem names.
@@ -249,8 +249,8 @@ does not use manual aliases or manifest overrides.
 - Helldivers window is not found: make sure the game is running and visible.
 - OCR extraction misses an icon: add a clearer source screenshot to
   `src/img/group/` and rerun the pipeline.
-- Low accuracy at small/windowed resolutions: add samples to `.test/sample/`,
-  update `samples.json`, and run the accuracy test to compare changes.
+- Low accuracy at small/windowed resolutions: add samples to `.test/samples/`,
+  update `samples.json`, and run the accuracy test to measure the current flow.
 
 ## License
 

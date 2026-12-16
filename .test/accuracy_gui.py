@@ -56,9 +56,9 @@ from accuracy_core import (
 from src.utils.strategem_detection import detect_icon_boxes_new, get_hud_region
 
 
-TEST_SAMPLE_DIR = PROJECT_ROOT / ".test" / "sample"
+TEST_SAMPLE_DIR = PROJECT_ROOT / ".test" / "samples"
 GROUP_SAMPLE_DIR = PROJECT_ROOT / "src" / "img" / "group"
-NEW_SAMPLE_DIR = GROUP_SAMPLE_DIR / "testSamples"
+NEW_SAMPLE_DIR = TEST_SAMPLE_DIR
 
 
 class TaskWorker(QThread):
@@ -116,8 +116,7 @@ class AccuracyWindow(QMainWindow):
         top.addWidget(QLabel("Sample folder:"))
         self.folder_combo = QComboBox()
         for label, path in (
-            ("New testSamples", NEW_SAMPLE_DIR),
-            ("High-noise samples", TEST_SAMPLE_DIR),
+            ("Test samples", TEST_SAMPLE_DIR),
             ("All group screenshots", GROUP_SAMPLE_DIR),
         ):
             self.folder_combo.addItem(label, str(path))
