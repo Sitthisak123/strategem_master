@@ -18,6 +18,7 @@ from src.utils.strategem_detection import (
 )
 from src.utils.current_detection import detect_current_flow
 from src.utils.screen_regions import get_hud_region, scale_pixels
+from src.utils.sample_capture import save_raw_sample
 import functools
 from threading import Thread
 from queue import Queue, Empty as QueueEmpty, Full as QueueFull
@@ -68,6 +69,11 @@ TEMPLATES = {}
 SCREENSHOT_QUEUE = Queue(maxsize=2)  # Cache last 2 screenshots
 LAST_SCREENSHOT_TIME = 0
 SCREENSHOT_CACHE_TIMEOUT = 0.5  # Cache for 500ms 
+RAW_SAMPLE_DIR = Path(__file__).resolve().parent / ".test" / "samples"
+SAMPLE_SAVE_SCAN_CODES = frozenset(keyboard.key_to_scan_codes("]"))
+LAST_RAW_SCREENSHOT = None
+LAST_RAW_SCREENSHOT_SAVED = False
+SAVE_SAMPLE_KEY_HELD = False
 
 def load_strategems_and_templates():
     """โหลดข้อมูลจาก CSV และโหลดรูปภาพ Template เข้า Memory"""
@@ -246,7 +252,7 @@ def screenshot_worker_thread(overlay_window):
             traceback.print_exc()
 
 def on_screenshot(overlay_window):
-    global strategems_current
+    global strategems_current, LAST_RAW_SCREENSHOT, LAST_RAW_SCREENSHOT_SAVED
     
     # Show loading state
     QTimer.singleShot(0, functools.partial(overlay_window.update_labels, loading=True))
@@ -258,6 +264,9 @@ def on_screenshot(overlay_window):
         print("Failed to capture window. Falling back to full screen.")
         screenshot = pyautogui.screenshot()
         frame = cv2.cvtColor(np.array(screenshot), cv2.COLOR_RGB2BGR)
+
+    LAST_RAW_SCREENSHOT = frame.copy()
+    LAST_RAW_SCREENSHOT_SAVED = False
     
     # Queue for background processing (Update: Keep latest frame)
     try:
@@ -333,6 +342,43 @@ def handle_screenshot_hotkey(overlay_window):
         return True
     return False
 
+def handle_save_sample_hotkey(event):
+    """Save the raw frame from the latest Ctrl+] capture when ] is pressed."""
+    global SAVE_SAMPLE_KEY_HELD, LAST_RAW_SCREENSHOT_SAVED
+
+    if event.scan_code not in SAMPLE_SAVE_SCAN_CODES:
+        return False
+    if event.event_type == "up":
+        SAVE_SAMPLE_KEY_HELD = False
+        return False
+    if event.event_type != "down":
+        return False
+    if SAVE_SAMPLE_KEY_HELD:
+        return True
+
+    SAVE_SAMPLE_KEY_HELD = True
+    if keyboard.is_pressed("ctrl"):
+        return True
+
+    now = time.time()
+    if now - last_hotkey_time.get("save_sample", 0) <= HOTKEY_DEBOUNCE_DELAY:
+        return True
+    last_hotkey_time["save_sample"] = now
+
+    if LAST_RAW_SCREENSHOT is None:
+        print("[Sample] Press Ctrl+] to capture a screenshot before saving.")
+    elif LAST_RAW_SCREENSHOT_SAVED:
+        print("[Sample] This capture is already saved. Press Ctrl+] for a new sample.")
+    else:
+        try:
+            sample_path = save_raw_sample(LAST_RAW_SCREENSHOT, RAW_SAMPLE_DIR)
+        except (OSError, ValueError) as error:
+            print(f"[Sample] Failed to save raw screenshot: {error}")
+        else:
+            LAST_RAW_SCREENSHOT_SAVED = True
+            print(f"[Sample] Saved raw screenshot: {sample_path}")
+    return True
+
 def handle_debug_overlay_hotkey(icon_overlay):
     """Handles the debug overlay hotkey."""
     if keyboard.is_pressed('ctrl+['):
@@ -385,6 +431,8 @@ def check_hotkey(overlay_window, icon_overlay, event):
     if handle_exit_hotkey():
         return
     if handle_screenshot_hotkey(overlay_window):
+        return
+    if handle_save_sample_hotkey(event):
         return
     if handle_debug_overlay_hotkey(icon_overlay):
         return

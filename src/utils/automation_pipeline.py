@@ -41,6 +41,7 @@ REQUEST_HEADERS = {
 SRC_IMG_DIR = "./src/img/group"
 OUTPUT_DIR = "./img"
 CSV_PATH = "./src/strategems.csv"
+OCR_OLD_NAMES_CSV_PATH = "./src/strategem_ocr_old_names.csv"
 LOG_DIR = "./output"
 LOG_FILE = os.path.join(LOG_DIR, "pipeline.log")
 TESSERACT_PATH = r"C:\My Programs\Tesseract-OCR\tesseract.exe"
@@ -49,7 +50,7 @@ MAX_ICON_SIZE = 150
 ICON_PADDING = 0
 TEXT_GAP_AFTER_ICON = 10
 TEXT_ROI_WIDTH = 420
-MIN_OCR_MATCH_SCORE = 0.55
+MIN_OCR_MATCH_SCORE = 0.60
 FAST_ACCEPT_SCORE = 0.70
 HIGH_CONFIDENCE_OCR_SCORE = 0.95
 SKIP_FIRST_ICON_BOXES = 3
@@ -142,11 +143,33 @@ def iter_name_match_values(entry):
             yield value
 
 
-def build_strategem_lookup(entries):
+def load_ocr_old_names(path=None):
+    """Load historical in-game names keyed by their current stratagem code."""
+    path = path or OCR_OLD_NAMES_CSV_PATH
+    old_names_by_code = {}
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as file_obj:
+            reader = csv.DictReader(file_obj)
+            for row in reader:
+                code = (row.get("Code") or "").strip()
+                old_name = (row.get("OldName") or "").strip()
+                if code and old_name:
+                    old_names_by_code.setdefault(code, []).append(old_name)
+    except FileNotFoundError:
+        return {}
+    return old_names_by_code
+
+
+def build_strategem_lookup(entries, old_names_by_code=None):
     lookup = {}
+    if old_names_by_code is None:
+        old_names_by_code = load_ocr_old_names()
+
     for entry in entries:
         prepared_entry = prepare_strategem_entry(entry)
-        for match_value in iter_name_match_values(prepared_entry):
+        match_values = list(iter_name_match_values(prepared_entry))
+        match_values.extend(old_names_by_code.get(str(prepared_entry["Code"]).strip(), []))
+        for match_value in match_values:
             key = normalize_key(match_value)
             if key and key not in lookup:
                 lookup[key] = prepared_entry

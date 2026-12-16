@@ -26,6 +26,7 @@ overlay_window.py               Overlay UI
 icon_regions_overlay.py         Debug overlay for detected icon boxes
 img/                            Runtime icon templates named by stratagem code
 src/strategems.csv              Only CSV source for stratagem metadata
+src/strategem_ocr_old_names.csv Historical names used only for OCR matching
 src/img/group/                  Source screenshots used by the asset pipeline
 src/utils/automation_pipeline.py OCR-only asset update/extraction pipeline
 src/utils/strategem_detection.py Shared icon detection implementation
@@ -38,10 +39,11 @@ output/pipeline.log             Runtime pipeline log
 
 ## Data And Assets
 
-The project uses one CSV file only:
+The project stores stratagem data and historical OCR names separately:
 
 ```text
 src/strategems.csv
+src/strategem_ocr_old_names.csv
 ```
 
 Each row must contain:
@@ -54,6 +56,10 @@ Index,Category,OriginalName,Name,Code
 `Category` keeps the wiki section such as `Support Weapons` or `Mission Stratagems`.
 `OriginalName` is the full wiki name. `Name` is generated after the project
 rule and is used by the runtime UI, logs, and detection results.
+
+`strategem_ocr_old_names.csv` maps previous in-game labels to the current
+stratagem code for OCR matching only. For example, `Fast Recon Vehicle` maps
+to `1434342` (Gunner FRV); it does not change the UI name or the main wiki CSV.
 
 Runtime icon templates are stored in:
 
@@ -145,6 +151,7 @@ not work in game.
 | Hotkey | Action |
 | --- | --- |
 | `Ctrl+]` | Capture the Helldivers 2 window and update detected stratagem slots |
+| `]` | Save the latest `Ctrl+]` raw screenshot as an unlabeled sample in `.test/samples/` |
 | `Ctrl+[` | Show debug overlay for detected icon boxes |
 | `Ctrl+1` to `Ctrl+0` | Activate detected stratagem by slot |
 | `Ctrl+g` | Activate Reinforce (`24312`) |

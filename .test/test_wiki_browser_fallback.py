@@ -1,14 +1,21 @@
 import unittest
 import sys
 from pathlib import Path
+from unittest.mock import patch
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.utils.automation_pipeline import (
+    build_strategem_lookup,
+    find_strategem_by_ocr,
     is_mission_strategem_entry,
     make_strategem_display_names_unique,
+    score_ocr_text,
 )
 from src.utils.wiki_browser_fallback import extract_strategem_entries_from_html
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TOOLS_DIR = PROJECT_ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
@@ -97,6 +104,49 @@ class ExtractStrategemEntriesTests(unittest.TestCase):
                 {"Name": "Orbital Laser", "Code": "34234"},
             ],
         )
+
+    def test_rejects_low_confidence_ocr_match_for_tactically_different_name(self):
+        lookup = {
+            "tectonicdrill": {
+                "Index": "112",
+                "Name": "Tectonic Drill",
+                "OriginalName": "Tectonic Drill",
+                "Code": "242424",
+            }
+        }
+        with patch(
+            "src.utils.automation_pipeline.extract_text_candidates",
+            return_value=["FASTRECONVEHICLE"],
+        ):
+            info, raw_text, score = find_strategem_by_ocr(object(), lookup)
+
+        self.assertIsNone(info)
+        self.assertEqual(raw_text, "FASTRECONVEHICLE")
+        self.assertLess(score, 0.60)
+
+    def test_current_and_old_gunner_frv_names_resolve_to_same_code(self):
+        lookup = build_strategem_lookup([
+            {
+                "Index": "78",
+                "Category": "Vehicles",
+                "OriginalName": "M-102 Gunner FRV",
+                "Name": "Gunner FRV",
+                "Code": "1434342",
+            }
+        ])
+
+        current_entry, current_score = score_ocr_text("Gunner FRV", lookup)
+        with patch(
+            "src.utils.automation_pipeline.extract_text_candidates",
+            return_value=["FASTRECONVEHICLE"],
+        ):
+            old_entry, raw_text, old_score = find_strategem_by_ocr(object(), lookup)
+
+        self.assertEqual(current_entry["Code"], "1434342")
+        self.assertEqual(old_entry["Code"], "1434342")
+        self.assertEqual(raw_text, "FASTRECONVEHICLE")
+        self.assertEqual(current_score, 1.08)
+        self.assertEqual(old_score, 1.08)
 
     def test_remote_comparison_excludes_mission_strategems(self):
         entries = [

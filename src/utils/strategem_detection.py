@@ -1,5 +1,6 @@
 import time
 import csv
+import json
 import os
 from collections import namedtuple
 
@@ -38,6 +39,7 @@ DEFAULT_STRATEGEM_NAMES = {
     "eagle rearm",
 }
 KNOWN_DUPLICATE_TEMPLATE_PAIRS = (("1434342", "242424"),)
+LOW_CONFIDENCE_TEMPLATE_LIMITS = {"242424": 0.60}
 
 DetectionAssets = namedtuple(
     "DetectionAssets",
@@ -49,13 +51,24 @@ def is_default_strategem(strategem):
     return strategem.get("name", "").casefold() in DEFAULT_STRATEGEM_NAMES
 
 
-def filter_known_duplicate_templates(templates):
+def filter_known_duplicate_templates(templates, score_metadata=None):
     filtered = dict(templates)
     for canonical_code, duplicate_code in KNOWN_DUPLICATE_TEMPLATE_PAIRS:
         canonical = filtered.get(canonical_code)
         duplicate = filtered.get(duplicate_code)
         if canonical is not None and duplicate is not None and np.array_equal(canonical, duplicate):
             filtered.pop(duplicate_code)
+
+    score_metadata = score_metadata or {}
+    for code, minimum_score in LOW_CONFIDENCE_TEMPLATE_LIMITS.items():
+        metadata = score_metadata.get(code)
+        score = metadata.get("score") if isinstance(metadata, dict) else metadata
+        try:
+            score = float(score)
+        except (TypeError, ValueError):
+            continue
+        if score < minimum_score:
+            filtered.pop(code, None)
     return filtered
 
 
@@ -83,7 +96,14 @@ def load_detection_assets(csv_file="./src/strategems.csv", img_dir="./img"):
                 if template_img is not None:
                     templates[code] = template_img
 
-    templates = filter_known_duplicate_templates(templates)
+    score_file = os.path.join(img_dir, "_scores.json")
+    try:
+        with open(score_file, "r", encoding="utf-8") as file_obj:
+            score_metadata = json.load(file_obj)
+    except (OSError, ValueError):
+        score_metadata = {}
+
+    templates = filter_known_duplicate_templates(templates, score_metadata)
     return DetectionAssets(
         strategems_by_code=strategems_by_code,
         templates=templates,

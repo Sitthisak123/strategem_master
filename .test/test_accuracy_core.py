@@ -183,6 +183,14 @@ class AccuracyCoreTests(unittest.TestCase):
 
         self.assertEqual(set(filtered), {"1434342", "242424"})
 
+    def test_low_confidence_tectonic_template_metadata_is_ignored(self):
+        filtered = filter_known_duplicate_templates(
+            {"242424": np.array([[0, 255]], dtype=np.uint8)},
+            {"242424": {"score": 0.551724}},
+        )
+
+        self.assertNotIn("242424", filtered)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,28 @@
+[2026-12-16 19:59:17] === Helldivers 2 Asset Pipeline Starting ===
+[2026-12-16 19:59:17] Preparing directory: ./img
+[2026-12-16 19:59:17] Fetching data from https://helldivers.wiki.gg/wiki/Stratagems...
+[2026-12-16 19:59:18] [OK] Saved 122 items to CSV via requests.
+[2026-12-16 19:59:18]
+[*] Starting icon extraction process with Advanced HUD Detection...
+[2026-12-16 19:59:18] Found 94 existing icon(s) in './img'. They will be skipped.
+[2026-12-16 19:59:18]
+[1/1] Processing: 2-10.png
+[2026-12-16 19:59:18]   Skipped first/default icon slot 1
+[2026-12-16 19:59:18]   Skipped first/default icon slot 2
+[2026-12-16 19:59:18]   Skipped first/default icon slot 3
+[2026-12-16 19:59:19]   Detected: 'GUARDDOGROVER ae' -> Guard Dog (Index: 60, OCR score: 0.776)
+[2026-12-16 19:59:19]   Detected: 'FASTRECONVEHICLE' -> Gunner FRV (Index: 78, OCR score: 1.080)
+[2026-12-16 19:59:19]   Detected: 'EMANCIPATOREXOSUIT' -> Emancipator Exosuit (Index: 75, OCR score: 1.080)
+[2026-12-16 19:59:20]   Detected: 'GATLINGSENTRY reso' -> Gatling Sentry (Index: 83, OCR score: 0.947)
+[2026-12-16 19:59:20]   Skipped existing: 1432142.png (candidate score 1.080 <= saved score 1.080)
+[2026-12-16 19:59:20]   Saved: 1434342.png (score: 1.080, text: 'FASTRECONVEHICLE', source: 2-10.png)
+[2026-12-16 19:59:20]   Skipped existing: 421234.png (candidate score 0.776 <= saved score 1.080)
+[2026-12-16 19:59:20]   Skipped existing: 4231.png (candidate score 0.947 <= saved score 0.947)
+[2026-12-16 19:59:20]   [OK] Saved 1 new icon(s), replaced 0 icon(s).
+[2026-12-16 19:59:20]
+
+=== Processing Complete ===
+[2026-12-16 19:59:20] Icon extraction summary: Found 95/99 unique icons.
+[2026-12-16 19:59:20] Found 5 standard missing icons and 21 mission missing icons. Writing details to 'missing_icons.log'.
+[2026-12-16 19:59:20]
+=== Pipeline Finished in 2.34s ===
