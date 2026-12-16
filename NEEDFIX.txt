@@ -1,2 +1,2 @@
-Extract icon:
-    -OCR แบบ parallel ต่อ icon ด้วย worker 2-4
+Icon detection:
+    -Replace the duplicate Tectonic Drill template (242424.png) with a verified icon. It currently matches the Gunner FRV template (1434342.png), so detection skips it until corrected.
