@@ -6,6 +6,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TEST_DIR = Path(__file__).resolve().parent
@@ -24,6 +26,7 @@ from accuracy_core import (
     summarize_samples,
 )
 from src.utils.current_detection import detect_current_flow
+from src.utils.strategem_detection import filter_known_duplicate_templates
 
 
 class AccuracyCoreTests(unittest.TestCase):
@@ -161,6 +164,24 @@ class AccuracyCoreTests(unittest.TestCase):
 
         self.assertEqual(assignments[0]["code"], "a")
         self.assertEqual(assignments[1]["code"], "b")
+
+    def test_duplicate_tectonic_drill_template_is_ignored(self):
+        same_icon = np.array([[0, 255], [255, 0]], dtype=np.uint8)
+
+        filtered = filter_known_duplicate_templates({
+            "1434342": same_icon,
+            "242424": same_icon.copy(),
+        })
+
+        self.assertEqual(set(filtered), {"1434342"})
+
+    def test_corrected_tectonic_drill_template_is_kept(self):
+        filtered = filter_known_duplicate_templates({
+            "1434342": np.array([[0, 255]], dtype=np.uint8),
+            "242424": np.array([[255, 0]], dtype=np.uint8),
+        })
+
+        self.assertEqual(set(filtered), {"1434342", "242424"})
 
 
 if __name__ == "__main__":

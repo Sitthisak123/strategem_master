@@ -37,6 +37,7 @@ DEFAULT_STRATEGEM_NAMES = {
     "sos beacon",
     "eagle rearm",
 }
+KNOWN_DUPLICATE_TEMPLATE_PAIRS = (("1434342", "242424"),)
 
 DetectionAssets = namedtuple(
     "DetectionAssets",
@@ -46,6 +47,16 @@ DetectionAssets = namedtuple(
 
 def is_default_strategem(strategem):
     return strategem.get("name", "").casefold() in DEFAULT_STRATEGEM_NAMES
+
+
+def filter_known_duplicate_templates(templates):
+    filtered = dict(templates)
+    for canonical_code, duplicate_code in KNOWN_DUPLICATE_TEMPLATE_PAIRS:
+        canonical = filtered.get(canonical_code)
+        duplicate = filtered.get(duplicate_code)
+        if canonical is not None and duplicate is not None and np.array_equal(canonical, duplicate):
+            filtered.pop(duplicate_code)
+    return filtered
 
 
 def load_detection_assets(csv_file="./src/strategems.csv", img_dir="./img"):
@@ -72,6 +83,7 @@ def load_detection_assets(csv_file="./src/strategems.csv", img_dir="./img"):
                 if template_img is not None:
                     templates[code] = template_img
 
+    templates = filter_known_duplicate_templates(templates)
     return DetectionAssets(
         strategems_by_code=strategems_by_code,
         templates=templates,
